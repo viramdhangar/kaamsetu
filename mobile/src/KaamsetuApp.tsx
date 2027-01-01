@@ -77,7 +77,7 @@ function showAlert(title: string, message?: string, buttons?: Parameters<typeof 
 type Screen = 'login' | 'home' | 'jobs' | 'workers' | 'myPosts' | 'bookings' | 'profile' | 'availability' | 'requirements' | 'request';
 type Profile = Pick<DemoSession, 'userId' | 'displayName' | 'village' | 'phone'> & { photoUrlPath: string | null };
 type VoiceTarget = 'search' | 'work' | 'conversation' | 'confirmation';
-type ConversationStep = 'idle' | 'work' | 'village' | 'date' | 'people' | 'done';
+type ConversationStep = 'idle' | 'work' | 'village' | 'date' | 'people' | 'wage' | 'done';
 type ListingFormValue = { workDescription: string; village: string; startDate: string; duration: string; peopleCount: string; dailyWage: string };
 
 const PROFILE_KEY = 'kaamsetu.demo.profile.v1';
@@ -249,9 +249,19 @@ export default function KaamsetuApp() {
       } else if (conversationStep === 'people') {
         const parsed = extractListingDetails(`${answer} लोग चाहिए`, { workDescription: '', village: '', startDate: '', duration: '', peopleCount: '', dailyWage: '' });
         if (!parsed.peopleCount) {
-          askConversationStep('people', 'कितने लोग चाहिए, संख्या में बोलें।');
+          askConversationStep('people', 'कितने लोग चाहिए, संख्या में बोलें?');
         } else {
           setForm((current) => ({ ...current, peopleCount: parsed.peopleCount, workDescription: `${current.workDescription}\n${parsed.peopleCount} लोग चाहिए` }));
+          continueWith('wage');
+        }
+      } else if (conversationStep === 'wage') {
+        const noWageWords = ['????', '?? ????', '??? ????', '??? ???', '??? ?? ????'];
+        const noWage = noWageWords.some((phrase) => answer.toLocaleLowerCase().includes(phrase)) || /no wage|not set|not decided|skip/i.test(answer);
+        const parsed = extractListingDetails(`${answer} रुपये`, { workDescription: '', village: '', startDate: '', duration: '', peopleCount: '', dailyWage: '' });
+        if (!parsed.dailyWage && !noWage) {
+          askConversationStep('wage', language !== 'en' ? 'रकम रुपये में बोलें, या तय नहीं बोलें?' : 'Say the amount in rupees, or say not decided.');
+        } else {
+          setForm((current) => ({ ...current, dailyWage: parsed.dailyWage || '' }));
           setConversationStep('done');
           setAutoReview(true);
         }
@@ -446,10 +456,7 @@ export default function KaamsetuApp() {
     }
     Speech.stop();
     setSpeakingPostId(item.id);
-    const postKind = item.kind === 'REQUIREMENT'
-      ? (language === 'en' ? 'Workers needed.' : 'मज़दूर चाहिए।')
-      : (language === 'en' ? 'Workers available.' : 'मज़दूर उपलब्ध हैं।');
-    const postDetails = `${postKind} ${item.workDescription}. ${language === 'en' ? 'Village' : 'गाँव'} ${item.village}. ${language === 'en' ? 'From' : 'काम शुरू'} ${shortDate(item.startDate, language)}. ${item.peopleCount} ${item.kind === 'REQUIREMENT' ? (language === 'en' ? 'people needed.' : 'लोग चाहिए।') : (language === 'en' ? 'workers available.' : 'मज़दूर उपलब्ध हैं।')}`;
+    const postDetails = [postOwnerLine(item, language), postTitleLine(item, language), postDetailsLine(item, language), postWageLine(item, language)].join(". ").replace(/\s*\|\s*/g, ". ");
     Speech.speak(postDetails, {
       language: language === 'en' ? 'en-IN' : 'hi-IN',
       rate: 0.82,
@@ -642,16 +649,18 @@ export default function KaamsetuApp() {
 
   const askConversationStep = (step: Exclude<ConversationStep, 'idle' | 'done'>, retryMessage?: string) => {
     const worker = screen === 'availability';
-    const questions = language === 'en' ? {
-      work: worker ? 'What work can you do?' : 'What work do you need done?',
-      village: worker ? 'Which village are you available to work in?' : 'Which village is the work in?',
-      date: worker ? 'When can you start? Say today, tomorrow, or a date.' : 'When should the work start? Say today, tomorrow, or a date.',
-      people: worker ? 'How many workers are available? Say a number.' : 'How many people do you need? Say a number.',
+    const questions = language === "en" ? {
+      work: worker ? "What work can you do?" : "What work do you need done?",
+      village: worker ? "Which village are you available to work in?" : "Which village is the work in?",
+      date: worker ? "When can you start? Say today, tomorrow, or a date." : "When should the work start? Say today, tomorrow, or a date.",
+      people: worker ? "How many workers are available? Say a number." : "How many people do you need? Say a number.",
+      wage: "What is the estimated wage per worker per day?",
     } : {
-      work: worker ? 'आप कौन सा काम कर सकते हैं?' : 'कौन सा काम करवाना है?',
-      village: worker ? 'आप किस गाँव में काम के लिए उपलब्ध हैं?' : 'काम किस गाँव में करवाना है?',
-      date: worker ? 'आप कब से काम पर आ सकते हैं? आज, कल या तारीख बताएं।' : 'काम कब से करवाना है? आज, कल या तारीख बताएं।',
-      people: worker ? 'कितने मज़दूर उपलब्ध हैं? संख्या बताएं।' : 'कितने लोग चाहिए? संख्या बताएं।',
+      work: worker ? "?? ??? ?? ??? ?? ???? ????" : "??? ?? ??? ?????? ???",
+      village: worker ? "?? ??? ???? ??? ??? ?? ??? ?????? ????" : "??? ??? ???? ??? ?????? ???",
+      date: worker ? "?? ?? ?? ??? ?? ? ???? ???? ??, ?? ?? ?????? ??????" : "??? ?? ?? ?????? ??? ??, ?? ?? ?????? ??????",
+      people: worker ? "????? ?????? ?????? ???? ?????? ??????" : "????? ??? ?????? ?????? ??????",
+      wage: "अनुमानित मज़दूरी प्रति मज़दूर / दिन कितनी है?",
     };
     setConversationStep(step);
     setHeardText(retryMessage || questions[step]);
@@ -679,7 +688,7 @@ export default function KaamsetuApp() {
     }
     if (conversationStep === 'idle' && (form.workDescription.trim() || form.village || form.startDate || form.peopleCount)) {
       const nextStep: Exclude<ConversationStep, 'idle' | 'done'> = !form.workDescription.trim() ? 'work'
-        : !form.village ? 'village' : !form.startDate ? 'date' : 'people';
+        : !form.village ? 'village' : !form.startDate ? 'date' : !form.peopleCount ? 'people' : 'wage';
       askConversationStep(nextStep);
       return;
     }
@@ -1286,9 +1295,9 @@ function ListingCard({ item, own, requested, speaking, onChoose, onListen }: { i
     <View style={styles.listingCard}>
       <ListingCardHeader item={item} />
       <View style={styles.workerCopy}>
-        <Text style={styles.listingName}>{displayWorkDescription(item.workDescription)}</Text>
-        <Text style={styles.cardMeta}>{item.village} · {distanceLabel(item.distanceKm, language)} · {shortDate(item.startDate, language)} {language !== 'en' ? 'से' : 'to'} {shortDate(item.endDate, language)}</Text>
-        <Text style={styles.listingWage}>{listingWageText(item, language)} · {item.peopleCount.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} {job ? 'लोग चाहिए' : 'मज़दूर उपलब्ध'}</Text>
+        <Text style={styles.listingName} numberOfLines={1} ellipsizeMode="tail">{postTitleLine(item, language)}</Text>
+        <Text style={styles.cardMeta} numberOfLines={2}>{postDetailsLine(item, language)}</Text>
+        <Text style={styles.postWageLine} numberOfLines={2}>{postWageLine(item, language)}</Text>
       </View>
       <View style={styles.listingActions}>
         <Pressable accessibilityRole="button" disabled={requested || own} style={[styles.chooseButton, styles.listingChooseButton, (requested || own) && styles.requestSentButton]} onPress={onChoose}><Text style={styles.chooseText}>{own ? (language !== 'en' ? 'आपकी पोस्ट' : 'Your post') : requested ? (language !== 'en' ? 'अनुरोध भेजा ✓' : 'Request sent ✓') : job ? (language !== 'en' ? 'काम पूछें' : 'Ask about work') : (language !== 'en' ? 'मज़दूर चुनें' : 'Choose worker')}</Text></Pressable>
@@ -1382,9 +1391,7 @@ function ListingForm({ kind, value, onChange, manualEntry, onManualEntryChange, 
       </>}
       <Text style={styles.requirementHelp}>{worker ? 'काम, गाँव, कब से और कितने मज़दूर उपलब्ध हैं—बस इतना बताएं।' : 'क्या काम है, कहाँ करना है, कब करना है और कितने लोग चाहिए।'}</Text>
       <View style={styles.wageField}>
-        <Text style={styles.inputLabel}>{worker
-          ? (language !== 'en' ? 'आपकी अपेक्षित मज़दूरी प्रति दिन कितनी है?' : 'What wage do you expect per day?')
-          : (language !== 'en' ? 'अनुमानित मज़दूरी प्रति मज़दूर / दिन कितनी है?' : 'What is the estimated wage per worker per day?')}</Text>
+        <Text style={styles.inputLabel}>{language !== 'en' ? 'अनुमानित मज़दूरी प्रति मज़दूर / दिन कितनी है?' : 'Estimated wage per worker per day?'}</Text>
         <TextInput
           value={value.dailyWage}
           onChangeText={(text) => onChange('dailyWage', text.replace(/\D/g, '').slice(0, 6))}
@@ -1417,19 +1424,17 @@ function BookingCard({ item, currentUserId, speaking, onListen, onAccept, onDecl
         ? (language !== 'en' ? 'मना हुआ' : 'Declined')
         : (language !== 'en' ? 'जवाब बाकी' : 'Awaiting reply');
   const otherName = received ? item.applicantName : item.recipientName;
-  const workDate = item.startDate === item.endDate
-    ? shortDate(item.startDate, language)
-    : `${shortDate(item.startDate, language)} ${language !== 'en' ? 'से' : 'to'} ${shortDate(item.endDate, language)}`;
+  const workDate = listingDateRange(item, language);
   const wageLabel = item.dailyWage > 0
     ? `₹${item.dailyWage.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} ${language !== 'en' ? 'प्रति दिन' : 'per day'}`
     : (language !== 'en' ? 'मज़दूरी बात करके तय होगी' : 'Wage to be agreed in person');
   return (
-    <View style={[styles.bookingCard, item.status === 'CONFIRMED' ? styles.bookingCardConfirmed : item.status === 'PENDING' ? styles.bookingCardPending : styles.bookingCardClosed]}>
+    <View style={styles.bookingCard}>
       <View style={styles.bookingHeader}>
-        <ProfilePhoto photoUrl={`/api/v1/profile-photos/${encodeURIComponent(item.recipientId)}`} displayName={item.recipientName} size={48} />
+        <ProfilePhoto photoUrl={`/api/v1/profile-photos/${encodeURIComponent(received ? item.applicantId : item.recipientId)}`} displayName={otherName} size={48} />
         <View style={styles.bookingHeaderCopy}>
           <Text style={styles.bookingDirection}>{received ? (language !== 'en' ? 'आपको अनुरोध आया' : 'Request received') : (language !== 'en' ? 'आपने अनुरोध भेजा' : 'You sent a request')}</Text>
-          <Text style={styles.myPostOwner}>{item.recipientName}</Text>
+          <Text style={styles.myPostOwner}>{otherName}</Text>
         </View>
         <View style={styles.bookingHeaderActions}>
           <View style={[styles.bookingStatus, item.status === 'CONFIRMED' ? styles.bookingStatusConfirmed : item.status === 'PENDING' ? styles.bookingStatusPending : styles.bookingStatusClosed]}>
@@ -1440,20 +1445,11 @@ function BookingCard({ item, currentUserId, speaking, onListen, onAccept, onDecl
           </Pressable>
         </View>
       </View>
-      <View style={styles.bookingWorkBlock}>
-        <Text style={styles.bookingDetailLabel}>{language !== 'en' ? 'काम' : 'Work'}</Text>
-        <Text style={styles.bookingWork} numberOfLines={2} ellipsizeMode="tail">{displayWorkDescription(item.workDescription)}</Text>
-      </View>
-      <View style={styles.bookingDetailsGrid}>
-        <BookingDetail label={language !== 'en' ? 'गाँव' : 'Village'} value={item.village} />
-        <BookingDetail label={language !== 'en' ? 'तारीख़' : 'Date'} value={workDate} />
-        <BookingDetail label={language !== 'en' ? 'मज़दूर' : 'Workers'} value={item.peopleCount.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} />
-        <BookingDetail label={language !== 'en' ? 'मज़दूरी' : 'Wage'} value={wageLabel} />
-      </View>
-      <View style={styles.bookingPersonBlock}>
-        <Text style={styles.bookingDetailLabel}>{received ? (language !== 'en' ? 'अनुरोध किससे आया' : 'Request from') : (language !== 'en' ? 'आपने किसे भेजा' : 'Sent to')}</Text>
-        <Text style={styles.bookingPerson}>{otherName}</Text>
-      </View>
+      <Text style={styles.myPostTitle} numberOfLines={1} ellipsizeMode="tail">{displayWorkDescription(item)}</Text>
+      <Text style={styles.cardMeta} numberOfLines={2}>
+        {item.village} · {workDate} · {item.peopleCount.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} {language !== 'en' ? 'मज़दूर' : 'workers'}
+      </Text>
+      <Text style={styles.postWageLine} numberOfLines={2}>{wageLabel}</Text>
       {item.status === 'PENDING' ? received ? (
         <View style={styles.bookingActions}>
           <Pressable style={styles.declineButton} onPress={onDecline}><Text style={styles.declineText}>मना करें</Text></Pressable>
@@ -1525,9 +1521,9 @@ function MyPostCard({ item, speaking, onListen, onMatches }: {
   return (
     <View style={styles.myPostCard}>
       <ListingCardHeader item={item} />
-      <Text style={styles.myPostTitle}>{displayWorkDescription(item.workDescription)}</Text>
-      <Text style={styles.cardMeta}>{item.village} · {shortDate(item.startDate, language)} · {item.peopleCount.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} {requirement ? 'लोग चाहिए' : 'मज़दूर उपलब्ध'}</Text>
-      <Text style={styles.listingWage}>{listingWageText(item, language)}</Text>
+      <Text style={styles.myPostTitle} numberOfLines={1} ellipsizeMode="tail">{postTitleLine(item, language)}</Text>
+      <Text style={styles.cardMeta} numberOfLines={2}>{postDetailsLine(item, language)}</Text>
+      <Text style={styles.postWageLine} numberOfLines={2}>{postWageLine(item, language)}</Text>
       <View style={styles.myPostActions}>
         <Pressable accessibilityRole="button" style={styles.myPostMatchButton} onPress={onMatches}>
           <Text style={styles.myPostMatchText}>{requirement ? 'मिलते मज़दूर देखें' : 'मिलते काम देखें'} →</Text>
@@ -1541,6 +1537,7 @@ function MyPostCard({ item, speaking, onListen, onMatches }: {
 }
 
 function ListingCardHeader({ item }: { item: Listing }) {
+  const language = useContext(LanguageContext);
   const requirement = item.kind === 'REQUIREMENT';
   const status = item.status === 'ACTIVE' ? 'दिख रही है' : item.status === 'FILLED' ? 'लोग मिल गए' : item.status === 'EXPIRED' ? 'समय पूरा' : 'बंद';
   return <View style={styles.myPostHeader}>
@@ -1550,13 +1547,88 @@ function ListingCardHeader({ item }: { item: Listing }) {
         <Pill text={requirement ? 'कामगार चाहिए' : 'काम ढूँढ रहे हैं'} green />
         <Pill text={status} green={item.status === 'ACTIVE'} />
       </View>
-      <Text style={styles.myPostOwner}>{item.ownerName}</Text>
+      <Text style={styles.myPostOwner}>{postOwnerLine(item, language)}</Text>
     </View>
   </View>;
 }
 
-function displayWorkDescription(value: string) {
-  return value.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+function displayWorkDescription(item: Pick<Listing, 'workDescription' | 'village' | 'peopleCount'>) {
+  const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let description = cleanWorkDescription(item.workDescription);
+  const village = item.village.replace(/\s*(?:में|मे|me)$/iu, '').trim();
+  if (village) {
+    description = description.replace(
+      new RegExp(`(?:गाँव|गांव|गाव|village|gaon|gaav)\\s*${escapeRegExp(village)}(?:\\s*(?:में|मे|me))?`, 'giu'),
+      ' ',
+    );
+  }
+  const devanagariCount = String(item.peopleCount).replace(/\d/g, (digit) => '०१२३४५६७८९'[Number(digit)]);
+  const countPattern = [String(item.peopleCount), devanagariCount].map(escapeRegExp).join('|');
+  description = description
+    .replace(new RegExp(`(?:${countPattern})\\s*(?:लोग(?:ों)?|मज़दूर|मजदूर|कामगार|व्यक्ति|workers?|people)(?:\\s*(?:चाहिए|चाहिये|needed|available))?`, 'giu'), ' ')
+    .replace(/\b\d{1,3}\s*(?:लोग(?:ों)?|मज़दूर|मजदूर|कामगार|व्यक्ति|workers?|people)(?:\s*(?:चाहिए|चाहिये|needed|available))?/giu, ' ')
+    .replace(new RegExp(`(?:${countPattern})\\s*(?:लोग(?:ों)?|मज़दूर|मजदूर|कामगार|व्यक्ति|workers?|people)[\\s\\S]*$`, 'iu'), ' ')
+    .replace(/\s*(?:काम\s*शुरू|kaam\s*shuru|work\s*starts?)\s*[:：]?.*$/iu, ' ')
+    .replace(/\b(?:mandsaurne|mandsaurne|mandsaurne)\b/giu, ' ')
+    .replace(/(?:गाँव|गांव|गाव|village|gaon|gaav)[\s\S]*?(?:में|मे|me)/giu, ' ')
+    .replace(/(?:आज|aaj|कल|kal|परसों|today|tomorrow)\s*(?:से|को|from)?/giu, ' ')
+    .replace(/\d{1,2}\s*(?:जनवरी|फ़रवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर|january|february|march|april|may|june|july|august|september|october|november|december)\s*(?:से|को|from|to)?/giu, ' ')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s*[:·,;]+\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  description = description.replace(/^(?:काम|work)\s*[:：]\s*/iu, '');
+  const repeatedDetails = description.search(/(?:काम|work)\s*[:：]/iu);
+  if (repeatedDetails >= 0) description = description.slice(0, repeatedDetails).trim();
+  return description || cleanWorkDescription(item.workDescription);
+}
+
+function listingDateRange(item: Pick<Listing, 'startDate' | 'endDate'>, language: AppLanguage) {
+  const start = shortDate(item.startDate, language);
+  if (item.startDate === item.endDate) return start;
+  return `${start} ${language !== 'en' ? 'से' : 'to'} ${shortDate(item.endDate, language)}`;
+}
+
+function normalizedPostVillage(item: Listing) {
+  let village = item.village.trim();
+  for (const suffix of ["में", "मे", "me"]) if (village.toLocaleLowerCase().endsWith(suffix)) village = village.slice(0, -suffix.length).trim();
+  return village;
+}
+
+function postOwnerLine(item: Listing, language: AppLanguage) {
+  const owner = item.ownerName.trim();
+  const village = normalizedPostVillage(item);
+  return village ? owner + " (" + village + ")" : owner;
+}
+
+function postTitleLine(item: Listing, language: AppLanguage) {
+  const rawWork = displayWorkDescription(item).trim();
+  const prefix = "काम:";
+  const work = rawWork.startsWith(prefix) ? rawWork.slice(prefix.length).trim() : rawWork.replace(/^work\s*[:?]\s*/iu, "");
+  return language !== "en" ? "काम: " + work : "Work: " + work;
+}
+
+function postDetailsLine(item: Listing, language: AppLanguage) {
+  const count = item.peopleCount.toLocaleString(language !== "en" ? "hi-IN" : "en-IN");
+  const date = listingDateRange(item, language) + (language !== "en" ? (item.startDate === item.endDate ? " को" : " तक") : (item.startDate === item.endDate ? "" : " onward"));
+  if (item.kind === "AVAILABILITY") {
+    const workers = language !== "en" ? count + " मज़दूर उपलब्ध" + (item.peopleCount === 1 ? " है" : " हैं") : count + (item.peopleCount === 1 ? " worker available" : " workers available");
+    return language !== "en" ? date + " " + workers : "When: " + date + " | People: " + workers;
+  }
+  return language !== "en" ? date + " " + count + " मज़दूर चाहिए" : "When: " + date + " | Workers needed: " + count;
+}
+
+function questionsForWage(language: AppLanguage) {
+  return language !== "en" ? "अनुमानित मज़दूरी प्रति मज़दूर / दिन कितनी है?" : "What is the estimated wage per worker per day?";
+}
+
+function postWageLine(item: Listing, language: AppLanguage) {
+  const finalText = language !== "en" ? "अंतिम मज़दूरी बात करके तय करें" : "Agree on the final wage together";
+  const label = language !== "en" ? "अपेक्षित मज़दूरी" : "Expected wage";
+  const amount = item.dailyWage > 0
+    ? " \u20b9" + item.dailyWage.toLocaleString(language !== "en" ? "hi-IN" : "en-IN") + "/" + (language !== "en" ? "दिन" : "day")
+    : "";
+  return label + ":" + amount + " | " + finalText;
 }
 
 function listingWageText(item: Listing, language: AppLanguage) {
@@ -1684,16 +1756,16 @@ const styles = StyleSheet.create({
   postGroupHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2 },
   postGroupTitle: { color: COLORS.navy, fontSize: 18, lineHeight: 25, fontWeight: '800' },
   postGroupEmpty: { color: COLORS.muted, fontSize: 13, lineHeight: 19, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white },
-  listingCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, gap: 10, elevation: 3, shadowColor: COLORS.navy, shadowOpacity: 0.08, shadowRadius: 9, shadowOffset: { width: 0, height: 3 } },
+  listingCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderColor: '#DCE5E9', backgroundColor: COLORS.white, gap: 9, elevation: 2, shadowColor: COLORS.navy, shadowOpacity: 0.06, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } },
   listingMain: { flexDirection: 'row', alignItems: 'flex-start', gap: 13 },
   listingActions: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   listingChooseButton: { flex: 1 },
-  myPostCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, gap: 9, elevation: 3, shadowColor: COLORS.navy, shadowOpacity: 0.08, shadowRadius: 9, shadowOffset: { width: 0, height: 3 } },
+  myPostCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderColor: '#DCE5E9', backgroundColor: COLORS.white, gap: 9, elevation: 2, shadowColor: COLORS.navy, shadowOpacity: 0.06, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } },
   myPostHeader: { flexDirection: 'row', alignItems: 'center', gap: 11 },
   myPostHeaderCopy: { flex: 1, minWidth: 0, gap: 5 },
   myPostTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
   myPostOwner: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
-  myPostTitle: { width: '100%', color: COLORS.ink, fontSize: 18, lineHeight: 24, fontWeight: '800' },
+  myPostTitle: { width: '100%', color: COLORS.navy, fontSize: 17, lineHeight: 22, fontWeight: '800' },
   myPostMeta: { color: COLORS.muted, fontSize: 13, lineHeight: 19 },
   myPostActions: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 3 },
   myPostListenButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 13, borderWidth: 1, borderColor: '#C9D7E0', backgroundColor: '#F3F7FA' },
@@ -1713,13 +1785,12 @@ const styles = StyleSheet.create({
   pillText: { color: COLORS.green, fontSize: 10, fontWeight: '800' },
   pillTextGreen: { color: COLORS.deep },
   distance: { color: COLORS.muted, fontSize: 10, fontWeight: '600' },
-  listingName: { width: '100%', color: COLORS.navy, fontSize: 18, fontWeight: '800', lineHeight: 24 },
+  listingName: { width: '100%', color: COLORS.navy, fontSize: 17, fontWeight: '800', lineHeight: 22 },
   listingOwner: { color: COLORS.muted, fontSize: 12, fontWeight: '700', marginTop: 2 },
-  cardMeta: { color: COLORS.muted, fontSize: 13, marginTop: 6, lineHeight: 19 },
+  cardMeta: { color: COLORS.muted, fontSize: 12, marginTop: 0, lineHeight: 18 },
   listingBottom: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 11 },
   listingDates: { color: COLORS.muted, fontSize: 10 },
-  listingWage: { color: COLORS.ink, fontSize: 14, fontWeight: '800', marginTop: 7, lineHeight: 19, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 11, backgroundColor: '#F3F7F9', overflow: 'hidden' },
-  listingPeople: { alignSelf: 'flex-start', color: COLORS.deep, fontSize: 12, fontWeight: '800', marginTop: 6, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 9, backgroundColor: COLORS.mint },
+  postWageLine: { color: COLORS.ink, fontSize: 12, lineHeight: 18, fontWeight: '700', paddingTop: 2 },
   wageSmall: { color: COLORS.muted, fontSize: 10, fontWeight: '500' },
   chooseButton: { alignSelf: 'stretch', minHeight: 48, paddingHorizontal: 12, borderRadius: 12, backgroundColor: COLORS.navy, alignItems: 'center', justifyContent: 'center' },
   requestSentButton: { backgroundColor: '#647B8C' },
@@ -1753,8 +1824,8 @@ const styles = StyleSheet.create({
   entryModeTextActive: { color: COLORS.white },
   manualFields: { gap: 9 },
   wageField: { marginTop: 12, gap: 6 },
-  manualInput: { minHeight: 54, borderRadius: 12, borderWidth: 2, borderColor: '#b8d0b8', paddingHorizontal: 14, color: COLORS.ink, backgroundColor: '#fff', fontSize: 18 },
-  manualWorkInput: { minHeight: 88, borderRadius: 12, borderWidth: 2, borderColor: '#b8d0b8', paddingHorizontal: 14, paddingTop: 12, color: COLORS.ink, backgroundColor: '#fff', fontSize: 18, textAlignVertical: 'top' },
+  manualInput: { minHeight: 52, borderRadius: 12, borderWidth: 1, borderColor: '#C9D5DD', paddingHorizontal: 14, color: COLORS.ink, backgroundColor: '#fff', fontSize: 16 },
+  manualWorkInput: { minHeight: 88, borderRadius: 12, borderWidth: 1, borderColor: '#C9D5DD', paddingHorizontal: 14, paddingTop: 12, color: COLORS.ink, backgroundColor: '#fff', fontSize: 16, textAlignVertical: 'top' },
   manualHint: { color: COLORS.muted, fontSize: 14, lineHeight: 21, marginTop: 2 },
   conversationBox: { padding: 17, borderRadius: 17, backgroundColor: '#e2f1e2', borderWidth: 2, borderColor: '#a9c9a9', marginBottom: 14 },
   conversationLabel: { color: COLORS.green, fontSize: 16, fontWeight: '800' },
@@ -1770,7 +1841,7 @@ const styles = StyleSheet.create({
   confirmationEdit: { minHeight: 54, borderRadius: 14, borderWidth: 1, borderColor: '#a9c9a9', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, marginTop: 10 },
   confirmationEditText: { color: COLORS.green, fontSize: 16, fontWeight: '800' },
   requirementInputWrap: { position: 'relative' },
-  requirementInput: { minHeight: 230, paddingHorizontal: 17, paddingTop: 16, paddingBottom: 68, borderRadius: 16, borderWidth: 2, borderColor: '#b8d0b8', color: COLORS.ink, backgroundColor: '#fff', fontSize: 19, lineHeight: 29 },
+  requirementInput: { minHeight: 200, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 62, borderRadius: 14, borderWidth: 1, borderColor: '#C9D5DD', color: COLORS.ink, backgroundColor: '#fff', fontSize: 16, lineHeight: 24 },
   requirementMic: { position: 'absolute', right: 11, bottom: 11, width: 48, height: 48, borderRadius: 14, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center' },
   requirementMicText: { color: '#fff', fontSize: 21 },
   requirementHelp: { color: COLORS.muted, fontSize: 15, lineHeight: 23, marginTop: 11 },
@@ -1797,7 +1868,7 @@ const styles = StyleSheet.create({
   segmentButtonActive: { backgroundColor: COLORS.navy, elevation: 2 },
   segmentText: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
   segmentTextActive: { color: COLORS.white, fontWeight: '800' },
-  bookingCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderLeftWidth: 4, borderColor: COLORS.line, backgroundColor: COLORS.white, marginBottom: 10, gap: 9, elevation: 3, shadowColor: COLORS.navy, shadowOpacity: 0.08, shadowRadius: 9, shadowOffset: { width: 0, height: 3 } },
+  bookingCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderColor: '#DCE5E9', backgroundColor: COLORS.white, marginBottom: 12, gap: 9, elevation: 2, shadowColor: COLORS.navy, shadowOpacity: 0.06, shadowRadius: 8, shadowOffset: { width: 0, height: 3 } },
   bookingCardPending: { borderLeftColor: '#d28a17' },
   bookingCardConfirmed: { borderLeftColor: COLORS.green },
   bookingCardClosed: { borderLeftColor: '#a74638' },
@@ -1805,8 +1876,8 @@ const styles = StyleSheet.create({
   bookingTotal: { color: COLORS.muted, fontSize: 14, fontWeight: '700' },
   bookingRefresh: { minHeight: 40, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: '#cbdacb', backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' },
   bookingRefreshText: { color: COLORS.green, fontSize: 14, fontWeight: '800' },
-  bookingHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  bookingHeaderCopy: { flex: 1, minWidth: 0, gap: 3 },
+  bookingHeader: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  bookingHeaderCopy: { flex: 1, minWidth: 0, gap: 5 },
   bookingHeaderActions: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   bookingDirection: { flex: 1, color: COLORS.navy, fontSize: 12, fontWeight: '800' },
   bookingStatus: { borderRadius: 16, paddingHorizontal: 10, paddingVertical: 5, backgroundColor: '#edf0ed' },
@@ -1817,15 +1888,14 @@ const styles = StyleSheet.create({
   bookingStatusConfirmedText: { color: COLORS.green },
   bookingStatusPendingText: { color: '#85510b' },
   bookingStatusClosedText: { color: '#8e3327' },
-  bookingWorkBlock: { gap: 4, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 13, backgroundColor: '#F3F7F9' },
   bookingDetailLabel: { color: COLORS.muted, fontSize: 11, lineHeight: 15, fontWeight: '700' },
-  bookingWork: { width: '100%', color: COLORS.ink, fontSize: 18, lineHeight: 24, fontWeight: '800' },
+  bookingWork: { width: '100%', color: COLORS.navy, fontSize: 17, lineHeight: 22, fontWeight: '800' },
   bookingDetailsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 2 },
   bookingDetailTile: { width: '48%', minHeight: 52, justifyContent: 'center', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 10, backgroundColor: '#f0f6ef' },
   bookingDetailValue: { color: COLORS.ink, fontSize: 13, lineHeight: 18, fontWeight: '800', marginTop: 2 },
   bookingPersonBlock: { borderTopWidth: 1, borderTopColor: COLORS.line, paddingTop: 10, gap: 3 },
-  bookingMeta: { color: COLORS.muted, fontSize: 11, lineHeight: 15 },
-  bookingFacts: { color: COLORS.ink, fontSize: 13, lineHeight: 18, fontWeight: '800' },
+  bookingMeta: { color: COLORS.muted, fontSize: 12, lineHeight: 18 },
+  bookingFacts: { color: COLORS.ink, fontSize: 12, lineHeight: 18, fontWeight: '700', paddingTop: 2 },
   bookingPerson: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
   bookingNext: { color: COLORS.muted, fontSize: 12, lineHeight: 18 },
   bookingOther: { color: COLORS.ink, fontSize: 13, fontWeight: '700', marginTop: 10, lineHeight: 19 },

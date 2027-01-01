@@ -125,7 +125,7 @@ function findStartDate(transcript: string, fallback: string) {
 
 export function extractListingDetails(transcript: string, current: EditableListing): EditableListing {
   const normalized = devanagariDigits(transcript).toLowerCase();
-  const peopleMatch = normalized.match(/(\d{1,3}|एक|दो|तीन|चार|पांच|पाँच|छह|छः|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)\s*(?:लोगों?|मज़दूर|मजदूर|कामगार|व्यक्ति|log(?:on)?|aadmi|people|workers?|labou?rer?s?|persons?)/);
+  const peopleMatch = normalized.match(/(\d{1,3}|एक|दो|तीन|चार|पांच|पाँच|छह|छः|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)\s*(?:लोग(?:ों)?|मज़दूर|मजदूर|कामगार|व्यक्ति|log(?:on)?|aadmi|people|workers?|labou?rer?s?|persons?)/);
   const wageMatch = normalized.match(/(?:₹\s*|रुपये?\s*|रुपए\s*)((?:\d[\d,]*|[\u0900-\u097F ]{1,20}))/u)
     ?? normalized.match(/((?:\d[\d,]*|एक|दो|तीन|चार|पांच|पाँच|सौ)(?:\s+(?:सौ|रुपये?|रुपए))?)\s*(?:रुपये|रुपए|रुपया)/u)
     ?? normalized.match(/((?:\d[\d,]*|एक|दो|तीन|चार|पांच|पाँच|सौ)(?:\s+(?:सौ|एक|दो|तीन|चार|पांच|पाँच))?)\s*(?:रोज़|रोज|हर\s*दिन|प्रति\s*दिन)/u)
@@ -148,10 +148,11 @@ export function extractListingDetails(transcript: string, current: EditableListi
 
 export function cleanWorkDescription(transcript: string) {
   const peopleCount = '(?:\\d{1,3}|एक|दो|तीन|चार|पांच|पाँच|छह|छः|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)';
-  const peopleUnit = '(?:लोगों?|मज़दूर|मजदूर|कामगार|व्यक्ति|log(?:on)?|aadmi|people|workers?|labou?rer?s?|persons?)';
+  const peopleUnit = '(?:लोग(?:ों)?|मज़दूर|मजदूर|कामगार|व्यक्ति|log(?:on)?|aadmi|people|workers?|labou?rer?s?|persons?)';
   return transcript
     .replace(/(?:गाँव|गांव|गाव|village|gaon|gaav)\s*(?:(?:का|ka)\s*(?:नाम|naam)\s*)?[:：]?\s*[\p{L}]+(?:\s+[\p{L}]+){0,2}?\s*(?:में|मे|me)(?=\s|$|[,.!?।])/giu, ' ')
     .replace(/(?:काम\s*शुरू|kaam\s*shuru|work\s*(?:starts?|begins?))\s*(?:आज|aaj|कल|kal|today|tomorrow)?/giu, ' ')
+    .replace(/(?:आज|aaj|कल|kal|परसों|today|tomorrow)\s*(?:से|को|from)?/giu, ' ')
     .replace(new RegExp(`${peopleCount}\\s*${peopleUnit}\\s*(?:चाहिए|चाहिये|chahiye|chaahiye|needed)?`, 'giu'), ' ')
     .replace(/(?:अनुमानित\s*)?(?:मज़दूरी|मजदूरी|wage|rate)\s*(?:है|हैं|is)?\s*[:：]?\s*(?:₹|rs\.?\s*)?\d[\d,]*(?:\s*(?:रुपये?|रुपए|rupees?))?(?:\s*(?:प्रति|per)\s*(?:व्यक्ति|person)?\s*(?:दिन|day)|\s*(?:रोज़|रोज|daily))?/giu, ' ')
     .replace(/(?:₹|rs\.?\s*)\d[\d,]*(?:\s*(?:रुपये?|रुपए|rupees?))?(?:\s*(?:प्रति|per)\s*(?:व्यक्ति|person)?\s*(?:दिन|day)|\s*(?:रोज़|रोज|daily))?/giu, ' ')
