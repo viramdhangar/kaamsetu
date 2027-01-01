@@ -1,0 +1,27 @@
+# JavaScript dependencies and Expo output
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/
+mobile/web-build/
+mobile/.env
+mobile/.env.*
+!mobile/.env.example
+
+# Android project source and configuration are part of the APK build inputs.
+# Ignore only generated Android build/cache files in mobile/android/.gitignore.
+
+# iOS is outside this APK-only project workflow.
+mobile/ios/
+
+# Local Expo build workspace
+mobile/.expo-build/
+
+# Backend build output and local database files
+api/target/
+api/data/*.mv.db
+api/data/*.trace.db
+
+# Local logs and operating system files
+*.log
+.DS_Store
+Thumbs.db

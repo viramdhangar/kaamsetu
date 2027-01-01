@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "कामसेतु",
+    "slug": "kaamsetu",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "ios": { "supportsTablet": false, "bundleIdentifier": "in.kaamsetu.mobile" },
+    "scheme": "kaamsetu",
+    "plugins": [
+      [
+        "expo-location",
+        { "locationWhenInUsePermission": "पास के काम और मज़दूर दिखाने के लिए आपकी लोकेशन चाहिए।" }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "काम की जानकारी बोलकर भरने के लिए माइक्रोफ़ोन चाहिए।",
+          "speechRecognitionPermission": "आपकी बोली को टेक्स्ट में बदलने के लिए स्पीच रिकग्निशन चाहिए।",
+          "androidSpeechServicePackages": ["com.google.android.googlequicksearchbox"]
+        }
+      ]
+    ],
+    "android": {
+      "package": "in.kaamsetu.mobile",
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}
