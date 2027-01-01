@@ -7,6 +7,7 @@ import in.kaamsetu.api.booking.CancelBookingRequest;
 import in.kaamsetu.api.booking.CreateBookingRequest;
 import in.kaamsetu.api.booking.RequestStatus;
 import in.kaamsetu.api.booking.RespondToRequest;
+import in.kaamsetu.api.profile.ProfilePhotoStorage;
 import jakarta.persistence.EntityNotFoundException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,10 +23,13 @@ import java.util.stream.Collectors;
 public class MarketplaceService {
     private final WorkListingRepository listings;
     private final BookingRequestRepository requests;
+    private final ProfilePhotoStorage profilePhotos;
 
-    public MarketplaceService(WorkListingRepository listings, BookingRequestRepository requests) {
+    public MarketplaceService(WorkListingRepository listings, BookingRequestRepository requests,
+                              ProfilePhotoStorage profilePhotos) {
         this.listings = listings;
         this.requests = requests;
+        this.profilePhotos = profilePhotos;
     }
 
     @Transactional(readOnly = true)
@@ -41,7 +45,9 @@ public class MarketplaceService {
                         || normalize(item.getWorkDescription()).contains(workNeedle)
                         || normalize(item.getVillage()).contains(workNeedle))
                 .filter(item -> villageNeedle.isEmpty() || normalize(item.getVillage()).contains(villageNeedle))
-                .map(item -> ListingView.from(item, distanceKm(latitude, longitude, item.getLatitude(), item.getLongitude())))
+                .map(item -> ListingView.from(item,
+                        distanceKm(latitude, longitude, item.getLatitude(), item.getLongitude()),
+                        profilePhotos.photoUrlIfPresent(item.getOwnerId())))
                 .sorted(Comparator.comparing(ListingView::distanceKm, Comparator.nullsLast(Double::compareTo))
                         .thenComparing(ListingView::createdAt, Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
@@ -56,7 +62,7 @@ public class MarketplaceService {
     public List<ListingView> findMyListings(String ownerId) {
         return listings.findByOwnerId(ownerId).stream()
                 .sorted(Comparator.comparing(WorkListing::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
-                .map(item -> ListingView.from(item, null))
+                .map(item -> ListingView.from(item, null, profilePhotos.photoUrlIfPresent(item.getOwnerId())))
                 .toList();
     }
 
@@ -77,7 +83,8 @@ public class MarketplaceService {
                         .thenComparing(WorkListing::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder())))
                 .limit(50)
                 .map(candidate -> ListingView.from(candidate,
-                        distanceKm(source.getLatitude(), source.getLongitude(), candidate.getLatitude(), candidate.getLongitude())))
+                        distanceKm(source.getLatitude(), source.getLongitude(), candidate.getLatitude(), candidate.getLongitude()),
+                        profilePhotos.photoUrlIfPresent(candidate.getOwnerId())))
                 .toList();
     }
 
@@ -126,7 +133,7 @@ public class MarketplaceService {
         WorkListing listing = new WorkListing(body.ownerId(), body.ownerName(), body.ownerPhone(), kind,
                 body.workDescription().trim(), body.village().trim(), body.latitude(), body.longitude(),
                 body.startDate(), body.endDate(), body.peopleCount(), body.dailyWage());
-        return ListingView.from(listings.save(listing), null);
+        return ListingView.from(listings.save(listing), null, profilePhotos.photoUrlIfPresent(listing.getOwnerId()));
     }
 
     @Transactional

@@ -10,6 +10,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   ActivityIndicator,
   Alert as NativeAlert,
+  Image as NativeImage,
   KeyboardAvoidingView,
   Linking,
   Platform,
@@ -22,6 +23,7 @@ import {
   TextProps,
   View,
 } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import {
   BookingRequest,
   cancelBookingRequest,
@@ -35,13 +37,17 @@ import {
   getListingMatches,
   getMyListings,
   getWorkerCapacity,
+  deleteProfilePhoto,
+  resolveProfilePhotoUrl,
+  uploadProfilePhoto,
   Listing,
   LocationPoint,
   respondToRequest,
 } from './api';
 import { dateAfter, distanceLabel, shortDate } from './format';
-import { extractListingDetails } from './speech';
+import { cleanWorkDescription, extractListingDetails } from './speech';
 import { AppLanguage, translateText } from './i18n';
+import { voiceSearchDestination } from './voiceIntent';
 
 const LanguageContext = createContext<AppLanguage>('hi');
 const currentLanguage = { value: 'hi' as AppLanguage };
@@ -69,7 +75,7 @@ function showAlert(title: string, message?: string, buttons?: Parameters<typeof 
 }
 
 type Screen = 'login' | 'home' | 'jobs' | 'workers' | 'myPosts' | 'bookings' | 'profile' | 'availability' | 'requirements' | 'request';
-type Profile = Pick<DemoSession, 'userId' | 'displayName' | 'village' | 'phone'>;
+type Profile = Pick<DemoSession, 'userId' | 'displayName' | 'village' | 'phone'> & { photoUrlPath: string | null };
 type VoiceTarget = 'search' | 'work' | 'conversation' | 'confirmation';
 type ConversationStep = 'idle' | 'work' | 'village' | 'date' | 'people' | 'done';
 type ListingFormValue = { workDescription: string; village: string; startDate: string; duration: string; peopleCount: string; dailyWage: string };
@@ -77,11 +83,11 @@ type ListingFormValue = { workDescription: string; village: string; startDate: s
 const PROFILE_KEY = 'kaamsetu.demo.profile.v1';
 const LOGGED_OUT_KEY = 'kaamsetu.demo.logged-out.v1';
 const LANGUAGE_KEY = 'kaamsetu.language.v1';
-const defaultProfile: Profile = { userId: 'dev-demo-user', displayName: 'रामलाल', village: 'मंदसौर', phone: '' };
+const defaultProfile: Profile = { userId: 'dev-demo-user', displayName: 'रामलाल', village: 'मंदसौर', phone: '', photoUrlPath: null };
 const demoAccounts: Profile[] = [
   defaultProfile,
-  { userId: 'demo-farmer-01', displayName: 'मोहनलाल', village: 'दलौदा', phone: '' },
-  { userId: 'demo-worker-01', displayName: 'रामलाल', village: 'दलौदा', phone: '' },
+  { userId: 'demo-farmer-01', displayName: 'मोहनलाल', village: 'दलौदा', phone: '', photoUrlPath: null },
+  { userId: 'demo-worker-01', displayName: 'रामलाल', village: 'दलौदा', phone: '', photoUrlPath: null },
 ];
 
 function demoUserIdForPhone(phone: string) {
@@ -129,6 +135,7 @@ export default function KaamsetuApp() {
   const [restartRequired, setRestartRequired] = useState(false);
   const [autoReview, setAutoReview] = useState(false);
   const [pendingListingSummary, setPendingListingSummary] = useState('');
+  const [speakingPostId, setSpeakingPostId] = useState<string | null>(null);
   const conversationRetryCount = useRef(0);
   const pendingPost = useRef<(() => Promise<void>) | null>(null);
   const microphonePermissionGranted = useRef(false);
@@ -143,7 +150,7 @@ export default function KaamsetuApp() {
     let active = true;
     Speech.getAvailableVoicesAsync().then((voices) => {
       if (!active) return;
-      const prefix = language === 'hi' ? 'hi' : 'en';
+      const prefix = language === 'en' ? 'en' : 'hi';
       const matchingVoices = voices.filter((voice) => voice.language.toLowerCase().startsWith(prefix));
       const maleVoice = matchingVoices.find((voice) => /male|masculine/i.test(`${voice.name} ${voice.identifier}`));
       const clearVoice = matchingVoices.find((voice) => voice.quality === Speech.VoiceQuality.Enhanced) ?? matchingVoices[0];
@@ -155,16 +162,39 @@ export default function KaamsetuApp() {
   useSpeechRecognitionEvent('start', () => setRecognizing(true));
   useSpeechRecognitionEvent('end', () => setRecognizing(false));
   useSpeechRecognitionEvent('result', (event) => {
+    if (voiceTarget.current === 'search' && !event.isFinal) return;
     const transcript = event.results?.[0]?.transcript?.trim();
     if (!transcript) return;
-    setHeardText(transcript);
     if (voiceTarget.current === 'search') {
-      searchRef.current = transcript;
-      setSearch(transcript);
+      voiceTarget.current = null;
+      const destination = screen === 'home' ? voiceSearchDestination(transcript) : null;
+      if (destination) {
+        const filters = splitSearch(transcript);
+        const query = [filters.work, filters.village].filter(Boolean).join(' ');
+        searchRef.current = query;
+        setSearch(query);
+        setHeardText('');
+        setScreen(destination);
+        speak(destination === 'workers'
+          ? (language !== 'en' ? 'पास के मज़दूर दिखा रहा हूँ।' : 'Showing nearby workers.')
+          : (language !== 'en' ? 'पास के काम दिखा रहा हूँ।' : 'Showing nearby work.'));
+      } else if (screen === 'home') {
+        searchRef.current = '';
+        setSearch('');
+        setHeardText('');
+        speak(language !== 'en'
+          ? 'समझ नहीं आया। कृपया फिर से साफ़ बोलें। जैसे, मुझे मज़दूर चाहिए या मुझे काम चाहिए।'
+          : 'I did not understand. Please say it again, for example: I need workers, or I need work.');
+      } else {
+        searchRef.current = transcript;
+        setSearch(transcript);
+      }
     } else if (voiceTarget.current === 'work') {
+      setHeardText(transcript);
       workRef.current = transcript;
       setForm(extractListingDetails(transcript, { workDescription: '', village: '', startDate: '', duration: '', peopleCount: '', dailyWage: '' }));
     } else if (voiceTarget.current === 'confirmation') {
+      setHeardText(transcript);
       voiceTarget.current = null;
       const answer = transcript.toLowerCase().replace(/[.,!?।]/g, ' ').trim();
       if (/(हाँ|हां|हा|haan|han|yes|yeah|yep|okay|ok|ठीक है|कर दो|कर दें|कर दीजिए|पोस्ट कर|सही है)/i.test(answer)) {
@@ -181,12 +211,13 @@ export default function KaamsetuApp() {
         speak('ठीक है, पोस्ट नहीं की। आप जानकारी बदल सकते हैं।');
       } else {
         setHeardText('कृपया हाँ या नहीं बोलें।');
-        Speech.speak(language === 'hi' ? 'कृपया हाँ या नहीं बोलें। क्या मैं यह पोस्ट कर दूँ?' : 'Please say yes or no. Should I submit this post?', {
-          language: language === 'hi' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
+        Speech.speak(language !== 'en' ? 'कृपया हाँ या नहीं बोलें। क्या मैं यह पोस्ट कर दूँ?' : 'Please say yes or no. Should I submit this post?', {
+          language: language !== 'en' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
           onDone: () => { void startVoice('confirmation'); },
         });
       }
     } else if (voiceTarget.current === 'conversation') {
+      setHeardText(transcript);
       voiceTarget.current = null;
       conversationRetryCount.current = 0;
       const answer = transcript.trim();
@@ -194,14 +225,14 @@ export default function KaamsetuApp() {
       if (conversationStep === 'work') {
         const unusable = answer.length < 2 || /^(yes|yeah|no|haan|han|आज|कल|परसों|today|tomorrow|\d+)$/i.test(answer);
         if (unusable) {
-          askConversationStep('work', language === 'hi' ? 'काम का नाम बताएं, जैसे खेत की निराई।' : 'Please name the work, for example, weeding a field.');
+          askConversationStep('work', language !== 'en' ? 'काम का नाम बताएं, जैसे खेत की निराई।' : 'Please name the work, for example, weeding a field.');
           return;
         }
         setForm((current) => ({ ...current, workDescription: answer }));
         continueWith('village');
       } else if (conversationStep === 'village') {
         if (answer.length < 2 || /^(yes|yeah|no|haan|han|\d+)$/i.test(answer)) {
-          askConversationStep('village', language === 'hi' ? 'गाँव का नाम बताएं।' : 'Please say the village name.');
+          askConversationStep('village', language !== 'en' ? 'गाँव का नाम बताएं।' : 'Please say the village name.');
           return;
         }
         const place = extractListingDetails(answer, { workDescription: '', village: '', startDate: '', duration: '', peopleCount: '', dailyWage: '' }).village || answer.trim();
@@ -234,8 +265,8 @@ export default function KaamsetuApp() {
     if (failedTarget === 'confirmation') {
       if (event.error === 'aborted') return;
       setHeardText('हाँ या नहीं साफ़ बोलें, या नीचे बटन दबाएँ।');
-      Speech.speak(language === 'hi' ? 'क्या मैं यह पोस्ट कर दूँ? हाँ या नहीं बोलें।' : 'Should I submit this post? Say yes or no.', {
-        language: language === 'hi' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
+      Speech.speak(language !== 'en' ? 'क्या मैं यह पोस्ट कर दूँ? हाँ या नहीं बोलें।' : 'Should I submit this post? Say yes or no.', {
+        language: language !== 'en' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
         onDone: () => { void startVoice('confirmation'); },
       });
     } else if (failedTarget === 'conversation') {
@@ -254,6 +285,11 @@ export default function KaamsetuApp() {
       } else {
         setHeardText('सुनने में दिक्कत हुई। बड़ा हरा बटन दबाकर फिर बोलें।');
       }
+    } else if (failedTarget === 'search' && event.error !== 'aborted') {
+      setHeardText('');
+      speak(language !== 'en'
+        ? 'आवाज़ समझ नहीं आई। कृपया फिर से साफ़ बोलें।'
+        : 'I did not understand. Please say it again clearly.');
     } else if (event.error !== 'aborted') {
       showAlert('आवाज़ नहीं समझ आई', 'फिर बोलें या नीचे लिखकर जानकारी भरें।');
     }
@@ -276,12 +312,12 @@ export default function KaamsetuApp() {
       }
     });
     AsyncStorage.getItem(LANGUAGE_KEY).then((savedLanguage) => {
-      if (active && (savedLanguage === 'hi' || savedLanguage === 'en')) setLanguage(savedLanguage);
+      if (active && (savedLanguage === 'hi' || savedLanguage === 'en' || savedLanguage === 'mwl')) setLanguage(savedLanguage);
     });
     getDemoSession().then((session) => {
       if (active) {
         setProfile((current) => current.userId === defaultProfile.userId
-          ? { userId: session.userId, displayName: session.displayName, village: session.village, phone: session.phone || '' }
+          ? { userId: session.userId, displayName: session.displayName, village: session.village, phone: session.phone || '', photoUrlPath: null }
           : current);
       }
     }).catch(() => undefined);
@@ -329,7 +365,8 @@ export default function KaamsetuApp() {
     setLoading(true);
     setError('');
     try {
-      setMyListings(await getMyListings(profile.userId));
+      const mine = await getMyListings(profile.userId);
+      setMyListings(mine);
     } catch (problem) {
       setError(problem instanceof Error ? problem.message : 'à¤†à¤ªà¤•à¥€ à¤ªà¥‹à¤¸à¥à¤Ÿ à¤¨à¤¹à¥€à¤‚ à¤–à¥à¤²à¥€à¥¤');
       setMyListings([]);
@@ -392,6 +429,56 @@ export default function KaamsetuApp() {
     }
   };
 
+  const chooseLanguage = () => {
+    showAlert('भाषा चुनें', undefined, [
+      { text: 'हिंदी', onPress: () => { void changeLanguage('hi'); } },
+      { text: 'English', onPress: () => { void changeLanguage('en'); } },
+      { text: 'मालवी', onPress: () => { void changeLanguage('mwl'); } },
+      { text: 'वापस', style: 'cancel' },
+    ]);
+  };
+
+  const readPost = (item: Listing) => {
+    if (speakingPostId === item.id) {
+      Speech.stop();
+      setSpeakingPostId(null);
+      return;
+    }
+    Speech.stop();
+    setSpeakingPostId(item.id);
+    const postKind = item.kind === 'REQUIREMENT'
+      ? (language === 'en' ? 'Workers needed.' : 'मज़दूर चाहिए।')
+      : (language === 'en' ? 'Workers available.' : 'मज़दूर उपलब्ध हैं।');
+    const postDetails = `${postKind} ${item.workDescription}. ${language === 'en' ? 'Village' : 'गाँव'} ${item.village}. ${language === 'en' ? 'From' : 'काम शुरू'} ${shortDate(item.startDate, language)}. ${item.peopleCount} ${item.kind === 'REQUIREMENT' ? (language === 'en' ? 'people needed.' : 'लोग चाहिए।') : (language === 'en' ? 'workers available.' : 'मज़दूर उपलब्ध हैं।')}`;
+    Speech.speak(postDetails, {
+      language: language === 'en' ? 'en-IN' : 'hi-IN',
+      rate: 0.82,
+      voice: selectedVoice.current,
+      onDone: () => setSpeakingPostId((current) => current === item.id ? null : current),
+      onStopped: () => setSpeakingPostId((current) => current === item.id ? null : current),
+      onError: () => setSpeakingPostId((current) => current === item.id ? null : current),
+    });
+  };
+
+  const readBooking = (item: BookingRequest) => {
+    if (speakingPostId === item.id) {
+      Speech.stop();
+      setSpeakingPostId(null);
+      return;
+    }
+    Speech.stop();
+    setSpeakingPostId(item.id);
+    const details = `${item.workDescription}. ${language === 'en' ? 'Village' : 'गाँव'} ${item.village}. ${language === 'en' ? 'Date' : 'तारीख़'} ${shortDate(item.startDate, language)}. ${item.peopleCount} ${language === 'en' ? 'workers' : 'लोग'}। ${language === 'en' ? 'Status' : 'स्थिति'} ${item.status === 'CONFIRMED' ? (language === 'en' ? 'confirmed' : 'काम पक्का') : item.status === 'CANCELLED' ? (language === 'en' ? 'cancelled' : 'रद्द') : item.status === 'DECLINED' ? (language === 'en' ? 'declined' : 'मना किया') : (language === 'en' ? 'awaiting reply' : 'जवाब बाकी')}.`;
+    Speech.speak(details, {
+      language: language === 'en' ? 'en-IN' : 'hi-IN',
+      rate: 0.82,
+      voice: selectedVoice.current,
+      onDone: () => setSpeakingPostId((current) => current === item.id ? null : current),
+      onStopped: () => setSpeakingPostId((current) => current === item.id ? null : current),
+      onError: () => setSpeakingPostId((current) => current === item.id ? null : current),
+    });
+  };
+
   const saveProfile = async () => {
     const phone = profile.phone.trim();
     if (phone && !/^\+?[0-9]{10,15}$/.test(phone)) {
@@ -404,6 +491,47 @@ export default function KaamsetuApp() {
       showAlert('जानकारी सेव हो गई', 'आपका नाम और गाँव इस फ़ोन पर सेव है।');
     } catch {
       showAlert('सेव नहीं हुआ', 'कृपया फिर कोशिश करें।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const chooseProfilePhoto = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (permission.status !== 'granted') {
+      showAlert('फोटो चुनने की अनुमति चाहिए', 'फ़ोटो चुनने के लिए फ़ोटो लाइब्रेरी की अनुमति दें।');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.78,
+    });
+    if (result.canceled || !result.assets[0]) return;
+    setBusy(true);
+    try {
+      const uploaded = await uploadProfilePhoto(profile.userId, result.assets[0].uri);
+      const nextProfile = { ...profile, photoUrlPath: uploaded.photoUrl };
+      setProfile(nextProfile);
+      await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(nextProfile));
+      showAlert('फोटो सेव हो गई', 'यह आपकी पोस्ट के साथ दिखेगी।');
+    } catch (problem) {
+      showAlert('फ़ोटो अपलोड नहीं हुई', problem instanceof Error ? problem.message : 'कृपया फिर कोशिश करें।');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeProfilePhoto = async () => {
+    setBusy(true);
+    try {
+      await deleteProfilePhoto(profile.userId);
+      const nextProfile = { ...profile, photoUrlPath: null };
+      setProfile(nextProfile);
+      await AsyncStorage.setItem(PROFILE_KEY, JSON.stringify(nextProfile));
+    } catch (problem) {
+      showAlert('फ़ोटो हटाई नहीं जा सकी', problem instanceof Error ? problem.message : 'कृपया फिर कोशिश करें।');
     } finally {
       setBusy(false);
     }
@@ -457,6 +585,7 @@ export default function KaamsetuApp() {
       displayName: name,
       village,
       phone: digits,
+      photoUrlPath: null,
     };
     setProfile(nextProfile);
     setForm((current) => ({ ...current, village }));
@@ -486,20 +615,6 @@ export default function KaamsetuApp() {
     }
   };
 
-  const chooseVillage = () => {
-    showAlert('अपना गाँव चुनें', 'पास के काम और मज़दूर दिखाने के लिए गाँव चुनें।', [
-      ...['मंदसौर', 'दलौदा', 'पिपलिया', 'सीतामऊ', 'नीमच', 'इंदौर'].map((village) => ({
-        text: village,
-        onPress: () => {
-          setLocation(null);
-          setProfile((current) => ({ ...current, village }));
-        },
-      })),
-      { text: 'फ़ोन की जगह लें', onPress: () => { void getCurrentLocation(); } },
-      { text: 'वापस', style: 'cancel' },
-    ]);
-  };
-
   const startVoice = async (target: VoiceTarget) => {
     voiceTarget.current = target;
     try {
@@ -513,7 +628,7 @@ export default function KaamsetuApp() {
         microphonePermissionGranted.current = true;
       }
       ExpoSpeechRecognitionModule.start({
-        lang: language === 'hi' ? 'hi-IN' : 'en-IN', interimResults: target !== 'conversation' && target !== 'confirmation', continuous: false,
+        lang: language !== 'en' ? 'hi-IN' : 'en-IN', interimResults: target !== 'conversation' && target !== 'confirmation', continuous: false,
       });
     } catch {
       voiceTarget.current = null;
@@ -522,7 +637,7 @@ export default function KaamsetuApp() {
   };
 
   const speak = (text: string) => Speech.speak(translateText(text, language), {
-    language: language === 'hi' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
+    language: language !== 'en' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
   });
 
   const askConversationStep = (step: Exclude<ConversationStep, 'idle' | 'done'>, retryMessage?: string) => {
@@ -542,7 +657,7 @@ export default function KaamsetuApp() {
     setHeardText(retryMessage || questions[step]);
     Speech.stop();
     Speech.speak(translateText(retryMessage ? `${retryMessage} ${questions[step]}` : questions[step], language), {
-      language: language === 'hi' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
+      language: language !== 'en' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
       onDone: () => { void startVoice('conversation'); },
       onError: () => {
         setHeardText('आवाज़ नहीं चली। बड़ा हरा बटन दबाकर फिर बोलें।');
@@ -577,7 +692,7 @@ export default function KaamsetuApp() {
   const handleListingTextChange = (text: string) => {
     const previous = form.workDescription;
     const parsed = extractListingDetails(text, { workDescription: '', village: '', startDate: '', duration: '', peopleCount: '', dailyWage: '' });
-    setForm(parsed);
+    setForm({ ...parsed, dailyWage: parsed.dailyWage || form.dailyWage });
     workRef.current = parsed.workDescription;
     if (!text.trim() && previous.trim()) {
       voiceTarget.current = null;
@@ -629,6 +744,7 @@ export default function KaamsetuApp() {
     const extracted = extractListingDetails(form.workDescription, { workDescription: '', village: '', startDate: '', duration: '', peopleCount: '', dailyWage: '' });
     const details = {
       ...extracted,
+      workDescription: cleanWorkDescription(extracted.workDescription),
       village: form.village || extracted.village,
       startDate: form.startDate || extracted.startDate,
       peopleCount: form.peopleCount || extracted.peopleCount,
@@ -685,18 +801,19 @@ export default function KaamsetuApp() {
     const readableWork = workDescription.split('\n')
       .filter((line) => !/^\s*(गाँव|गांव|काम शुरू:|\d+\s+लोग चाहिए)/u.test(line))
       .join(' ').trim() || workDescription;
-    const readback = language === 'hi'
-      ? `काम ${readableWork}। जगह ${village}। तारीख ${shortDate(details.startDate)}। ${peopleCount} लोग। मज़दूरी ${dailyWage > 0 ? `${dailyWage} रुपये प्रति व्यक्ति रोज़` : 'बात करके तय होगी'}।`
-      : `Work: ${readableWork}. Village: ${village}. Date: ${shortDate(details.startDate, 'en')}. ${peopleCount} people. Wage: ${dailyWage > 0 ? `${dailyWage} rupees per person per day` : 'to be agreed in person'}.`;
+    const wageSummary = wageExpectationText(screen === 'requirements' ? 'requirements' : 'availability', dailyWage, language);
+    const readback = language !== 'en'
+      ? `काम ${readableWork}। जगह ${village}। तारीख ${shortDate(details.startDate)}। ${peopleCount} लोग। ${wageSummary}`
+      : `Work: ${readableWork}. Village: ${village}. Date: ${shortDate(details.startDate, 'en')}. ${peopleCount} people. ${wageSummary}`;
     pendingPost.current = post;
-    setPendingListingSummary(language === 'hi'
-      ? `${readableWork}\n${village} · ${shortDate(details.startDate, language)}\n${peopleCount} लोग · ${dailyWage > 0 ? `₹${dailyWage} प्रति व्यक्ति रोज़` : 'मज़दूरी बात करके तय होगी'}`
-      : `${readableWork}\n${village} · ${shortDate(details.startDate, language)}\n${peopleCount} people · ${dailyWage > 0 ? `₹${dailyWage} per person per day` : 'Wage to be agreed in person'}`);
+    setPendingListingSummary(language !== 'en'
+      ? `${readableWork}\n${village} · ${shortDate(details.startDate, language)}\n${peopleCount} लोग\n${wageSummary}`
+      : `${readableWork}\n${village} · ${shortDate(details.startDate, language)}\n${peopleCount} people\n${wageSummary}`);
     Speech.stop();
-    Speech.speak(language === 'hi'
+    Speech.speak(language !== 'en'
       ? `मैं आपकी जानकारी दोहरा रहा हूँ। ${readback} क्या मैं यह पोस्ट कर दूँ? हाँ या नहीं बोलें।`
       : `I am repeating your details. ${readback} Should I submit this post? Say yes or no.`, {
-      language: language === 'hi' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
+      language: language !== 'en' ? 'hi-IN' : 'en-IN', rate: 0.82, voice: selectedVoice.current,
       onDone: () => { void startVoice('confirmation'); },
       onError: () => setHeardText('नीचे हाँ, पोस्ट करें या जानकारी बदलें दबाएँ।'),
     });
@@ -822,8 +939,6 @@ export default function KaamsetuApp() {
     requirements: 'मज़दूरों के लिए काम पोस्ट करें', request: 'काम की बात बताएं',
   }[screen]), [screen]);
 
-  const currentPlace = location ? 'वर्तमान लोकेशन' : profile.village || 'गाँव चुनें';
-
   return (
     <LanguageContext.Provider value={language}>
     <View style={styles.app}>
@@ -834,9 +949,9 @@ export default function KaamsetuApp() {
           <Text style={styles.brandName}>कामसेतु</Text>
         </Pressable>
         {screen !== 'login' && <View style={styles.topActions}>
-          <Pressable style={styles.locationPill} onPress={chooseVillage}>
-            <Text style={styles.locationText}>मेरा गाँव</Text>
-            <Text numberOfLines={1} style={styles.villageText}>{currentPlace.replace('गाँव चुनें', profile.village || 'मंदसौर').replace('मंदसौर', 'मंदसौर')}⌄</Text>
+          <Pressable style={styles.languagePicker} accessibilityRole="button" accessibilityLabel="भाषा चुनें" onPress={chooseLanguage}>
+            <Text style={styles.locationText}>भाषा</Text>
+            <Text style={styles.villageText}>{language === 'hi' ? 'हिंदी' : language === 'en' ? 'English' : 'मालवी'}　⌄</Text>
           </Pressable>
         </View>}
       </View>
@@ -884,14 +999,44 @@ export default function KaamsetuApp() {
 
           {screen === 'home' && (
             <>
+              <Pressable
+                style={styles.homeVoiceCard}
+                accessibilityRole="button"
+                accessibilityLabel={recognizing
+                  ? (language !== 'en' ? 'सुनना रोकें' : 'Stop listening')
+                  : (language !== 'en' ? 'बोलकर काम या मज़दूर खोजें' : 'Speak to find work or workers')}
+                accessibilityState={{ busy: recognizing }}
+                onPress={() => {
+                  if (recognizing) {
+                    voiceTarget.current = null;
+                    ExpoSpeechRecognitionModule.abort();
+                    setRecognizing(false);
+                    setHeardText('');
+                    return;
+                  }
+                  setHeardText('');
+                  void startVoice('search');
+                }}
+              >
+                <View style={styles.homeVoiceCopy}>
+                  <Text style={styles.homeVoiceEyebrow}>{language !== 'en' ? 'आसान तरीका' : 'EASY WAY'}</Text>
+                  <Text style={styles.homeVoiceTitle}>{recognizing
+                    ? (language !== 'en' ? 'सुन रहे हैं…' : 'Listening…')
+                    : (language !== 'en' ? 'बोलकर बताएं' : 'Tell us by speaking')}</Text>
+                  <Text style={styles.homeVoiceSub}>{recognizing
+                    ? (language !== 'en' ? 'अब काम या गाँव का नाम बोलें' : 'Say a type of work or village')
+                    : (language !== 'en' ? 'काम या मज़दूर खोजने के लिए माइक दबाएं' : 'Tap the mic to find work or workers')}</Text>
+                </View>
+                <View style={styles.homeMic}>{recognizing ? <Text style={styles.homeMicText}>■</Text> : <Text style={styles.homeMicText}>🎙</Text>}</View>
+              </Pressable>
               <View style={styles.homeGrid}>
                 <ActionCard title="मुझे मज़दूर चाहिए" subtitle="पास के मज़दूर देखें" icon="👥" onPress={() => { setSearch(''); setScreen('workers'); }} />
                 <ActionCard title="मुझे काम चाहिए" subtitle="पास के काम देखें" icon="🌾" onPress={() => { setSearch(''); setScreen('jobs'); }} />
               </View>
               <View style={styles.infoStrip}>
-                <Text style={styles.infoText}>कहें “दलौदा में कटाई का काम”। भेजने से पहले अपनी जानकारी देख लें।</Text>
+                <Text style={styles.infoIcon}>कहें:</Text>
+                <Text style={styles.infoText}>“दलौदा में कटाई का काम”। भेजने से पहले अपनी जानकारी देख लें।</Text>
               </View>
-              {!!heardText && <VoiceResult text={heardText} onWorkers={() => { setSearch(heardText); setScreen('workers'); }} onJobs={() => { setSearch(heardText); setScreen('jobs'); }} onRetry={() => { setHeardText(''); void startVoice('search'); }} />}
             </>
           )}
 
@@ -908,7 +1053,16 @@ export default function KaamsetuApp() {
                     style={styles.searchInput}
                     returnKeyType="search"
                   />
-                  <Pressable style={styles.searchMic} accessibilityLabel="बोलकर खोजें" onPress={() => startVoice('search')}>
+                  <Pressable style={styles.searchMic} accessibilityRole="button" accessibilityLabel={recognizing ? 'सुनना रोकें' : 'बोलकर खोजें'} onPress={() => {
+                    if (recognizing) {
+                      voiceTarget.current = null;
+                      ExpoSpeechRecognitionModule.abort();
+                      setRecognizing(false);
+                      return;
+                    }
+                    setHeardText('');
+                    void startVoice('search');
+                  }}>
                     <Text style={styles.searchMicText}>{recognizing ? '■' : '🎙'}</Text>
                   </Pressable>
                 </View>
@@ -923,7 +1077,7 @@ export default function KaamsetuApp() {
               </View>
               {loading && listings.length === 0 ? <Loading /> : listings.length === 0 ? <EmptyState title="अभी नतीजे नहीं मिले" body="दूसरा काम या गाँव खोजें, या नई जानकारी पोस्ट करें।" /> : (
                 <View style={styles.list}>
-                  {listings.map((item) => <ListingCard key={item.id} item={item} own={item.ownerId === profile.userId} requested={requestedListingIds.includes(item.id)} onChoose={() => void beginRequest(item)} />)}
+                  {listings.map((item) => <ListingCard key={item.id} item={item} own={item.ownerId === profile.userId} requested={requestedListingIds.includes(item.id)} speaking={speakingPostId === item.id} onChoose={() => void beginRequest(item)} onListen={() => readPost(item)} />)}
                 </View>
               )}
               {hasMore && !loading && <Pressable style={styles.moreButton} onPress={() => void loadListings(screen, page + 1, true)}><Text style={styles.moreButtonText}>और नतीजे देखें</Text></Pressable>}
@@ -993,8 +1147,8 @@ export default function KaamsetuApp() {
               <Text style={styles.requestTitle}>{selectedListing.workDescription}</Text>
               <Text style={styles.cardMeta}>{selectedListing.ownerName} · {selectedListing.village} · {distanceLabel(selectedListing.distanceKm, language)}</Text>
               <View style={styles.detailRows}>
-                <DetailRow label="तारीख" value={`${shortDate(selectedListing.startDate, language)} ${language === 'hi' ? 'से' : 'to'} ${shortDate(selectedListing.endDate, language)}`} />
-        <DetailRow label="मज़दूरी" value={selectedListing.dailyWage > 0 ? `₹${selectedListing.dailyWage.toLocaleString('hi-IN')} प्रति व्यक्ति/दिन` : 'बात करके तय होगी'} />
+                <DetailRow label="तारीख" value={`${shortDate(selectedListing.startDate, language)} ${language !== 'en' ? 'से' : 'to'} ${shortDate(selectedListing.endDate, language)}`} />
+                <DetailRow label="मज़दूरी" value={listingWageText(selectedListing, language)} />
                 <DetailRow label={selectedListing.kind === 'REQUIREMENT' ? 'माँगे गए लोग' : 'उपलब्ध लोग'} value={selectedListing.peopleCount.toLocaleString('hi-IN')} />
               </View>
               {requestPeopleLimit > 1 && (
@@ -1005,34 +1159,36 @@ export default function KaamsetuApp() {
                   <Pressable style={styles.stepButton} onPress={() => setRequestedPeople((n) => Math.min(requestPeopleLimit, n + 1))}><Text style={styles.stepText}>＋</Text></Pressable>
                 </View>
               )}
-              <View style={styles.notice}><Text style={styles.noticeText}>अनुरोध भेजने के बाद सामने वाला जवाब देगा। जवाब मिलने पर यह “मेरी बुकिंग” में दिखेगा।</Text></View>
-              <PrimaryButton title={selectedListing.kind === 'AVAILABILITY' ? 'मज़दूर से काम पूछें' : 'काम के लिए आवेदन भेजें'} onPress={sendRequest} busy={busy} />
+              <View style={styles.notice}><Text style={styles.noticeText}>अनुरोध भेजने पर सामने वाला जवाब देगा। आपका फ़ोन नंबर अभी साझा नहीं होगा। काम पक्का होने पर दोनों के नंबर साझा होंगे।</Text></View>
+              <PrimaryButton title={selectedListing.kind === 'AVAILABILITY' ? 'काम की बात भेजें' : 'काम के लिए आवेदन भेजें'} onPress={sendRequest} busy={busy} />
             </View>
           )}
 
-          {screen === 'myPosts' && (
-            loading ? <Loading /> : myListings.length === 0
+          {screen === 'myPosts' && (() => {
+            const availabilityPosts = myListings.filter((item) => item.kind === 'AVAILABILITY');
+            const requirementPosts = myListings.filter((item) => item.kind === 'REQUIREMENT');
+            return loading ? <Loading /> : myListings.length === 0
               ? <EmptyState title="आपकी कोई पोस्ट नहीं है" body="काम या अपनी उपलब्धता बताकर पोस्ट करें। पोस्ट यहाँ दिखेगी।" />
-              : <View style={styles.list}>{myListings.map((item) => (
-                <View key={item.id} style={styles.myPostCard}>
-                  <View style={styles.myPostTop}>
-                    <Pill text={item.kind === 'REQUIREMENT' ? 'मज़दूर चाहिए' : 'मैं काम कर सकता हूँ'} green />
-                    <Pill text={item.status === 'ACTIVE' ? 'दिख रही है' : item.status === 'FILLED' ? 'लोग मिल गए' : item.status === 'EXPIRED' ? 'समय पूरा' : 'बंद'} green={item.status === 'ACTIVE'} />
+              : <View style={styles.postGroups}>
+                  <View style={styles.postGroup}>
+                    <View style={styles.postGroupHeading}><Text style={styles.postGroupTitle}>काम चाहिए</Text><Pill text={`${availabilityPosts.length}`} green /></View>
+                    {availabilityPosts.length === 0
+                      ? <Text style={styles.postGroupEmpty}>अभी काम ढूँढने वाली पोस्ट नहीं है।</Text>
+                      : <View style={styles.list}>{availabilityPosts.map((item) => <MyPostCard key={item.id} item={item} speaking={speakingPostId === item.id} onListen={() => readPost(item)} onMatches={() => { void openMatchingListings(item); }} />)}</View>}
                   </View>
-                  <Text style={styles.myPostTitle}>{item.workDescription}</Text>
-                  <Text style={styles.myPostMeta}>{item.village} · {shortDate(item.startDate, language)} · {item.peopleCount} {item.kind === 'REQUIREMENT' ? (language === 'hi' ? 'लोग चाहिए' : 'people needed') : (language === 'hi' ? 'मज़दूर उपलब्ध' : 'workers available')}</Text>
-                  <Text style={styles.myPostNote}>{language === 'hi' ? 'यह आपकी पोस्ट है। इस पर आप request नहीं भेज सकते।' : 'This is your post. You cannot send a request to it.'}</Text>
-                  <Pressable style={styles.myPostMatchButton} onPress={() => { void openMatchingListings(item); }}>
-                    <Text style={styles.myPostMatchText}>{item.kind === 'REQUIREMENT' ? 'मिलते मज़दूर देखें' : 'मिलते काम देखें'} →</Text>
-                  </Pressable>
-                </View>
-              ))}</View>
-          )}
+                  <View style={styles.postGroup}>
+                    <View style={styles.postGroupHeading}><Text style={styles.postGroupTitle}>कामगार चाहिए</Text><Pill text={`${requirementPosts.length}`} green /></View>
+                    {requirementPosts.length === 0
+                      ? <Text style={styles.postGroupEmpty}>अभी कामगार माँगने वाली पोस्ट नहीं है।</Text>
+                      : <View style={styles.list}>{requirementPosts.map((item) => <MyPostCard key={item.id} item={item} speaking={speakingPostId === item.id} onListen={() => readPost(item)} onMatches={() => { void openMatchingListings(item); }} />)}</View>}
+                  </View>
+                </View>;
+          })()}
 
           {screen === 'bookings' && (
             <>
               <View style={styles.bookingToolbar}>
-                <Text style={styles.bookingTotal}>{bookings.length} {language === 'hi' ? 'अनुरोध' : 'requests'}</Text>
+                <Text style={styles.bookingTotal}>{bookings.length} {language !== 'en' ? 'अनुरोध' : 'requests'}</Text>
                 <Pressable style={styles.bookingRefresh} onPress={() => { void loadBookings(); }} disabled={loading}>
                   <Text style={styles.bookingRefreshText}>{loading ? 'देख रहे हैं…' : '↻　ताज़ा करें'}</Text>
                 </Pressable>
@@ -1050,7 +1206,7 @@ export default function KaamsetuApp() {
                   title={bookingsTab === 'pending' ? 'जवाब बाकी नहीं' : bookingsTab === 'confirmed' ? 'अभी कोई पक्का काम नहीं' : 'पुराने अनुरोध नहीं हैं'}
                   body={bookingsTab === 'pending' ? 'आपके भेजे अनुरोध और आपको आए अनुरोध यहाँ दिखेंगे।' : bookingsTab === 'confirmed' ? 'काम पक्का होने पर उसकी जानकारी यहाँ दिखेगी।' : 'रद्द या मना किए गए अनुरोध यहाँ मिलेंगे।'}
                 />;
-                return <View style={styles.list}>{visible.map((item) => <BookingCard key={item.id} item={item} currentUserId={profile.userId} onAccept={() => answerRequest(item, 'ACCEPT')} onDecline={() => answerRequest(item, 'DECLINE')} onCancel={() => cancelRequest(item)} />)}</View>;
+                return <View style={styles.list}>{visible.map((item) => <BookingCard key={item.id} item={item} currentUserId={profile.userId} speaking={speakingPostId === item.id} onListen={() => readBooking(item)} onAccept={() => answerRequest(item, 'ACCEPT')} onDecline={() => answerRequest(item, 'DECLINE')} onCancel={() => cancelRequest(item)} />)}</View>;
               })()}
             </>
           )}
@@ -1058,19 +1214,21 @@ export default function KaamsetuApp() {
           {screen === 'profile' && (
             <>
               <View style={styles.profileIdentityCard}>
-                <View style={styles.avatar}><Text style={styles.avatarText}>{profile.displayName.slice(0, 1)}</Text></View>
-                <View style={{ flex: 1 }}><Text style={styles.profileName}>{profile.displayName}</Text><Text style={styles.profileCaption}>{profile.village}</Text></View>
+                <ProfilePhoto photoUrl={profile.photoUrlPath ?? `/api/v1/profile-photos/${encodeURIComponent(profile.userId)}`} displayName={profile.displayName} size={58} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.profileName}>{profile.displayName}</Text>
+                  <Text style={styles.profileCaption}>{profile.village}</Text>
+                  <View style={styles.profilePhotoActions}>
+                    <Pressable accessibilityRole="button" onPress={() => { void chooseProfilePhoto(); }} disabled={busy} style={styles.photoActionButton}>
+                      <Text style={styles.photoActionText}>◉　फ़ोटो जोड़ें या बदलें</Text>
+                    </Pressable>
+                    <Pressable accessibilityRole="button" onPress={() => { void removeProfilePhoto(); }} disabled={busy} style={styles.photoRemoveButton}>
+                      <Text style={styles.photoRemoveText}>हटाएँ</Text>
+                    </Pressable>
+                  </View>
+                </View>
               </View>
               <View style={styles.profileDetailsCard}>
-                <Text style={styles.profileFieldLabel}>भाषा / Language</Text>
-                <View style={styles.languageOptions}>
-                  <Pressable style={[styles.languageOption, language === 'hi' && styles.languageOptionActive]} onPress={() => { void changeLanguage('hi'); }}>
-                    <Text style={[styles.languageOptionText, language === 'hi' && styles.languageOptionTextActive]}>हिंदी</Text>
-                  </Pressable>
-                  <Pressable style={[styles.languageOption, language === 'en' && styles.languageOptionActive]} onPress={() => { void changeLanguage('en'); }}>
-                    <Text style={[styles.languageOptionText, language === 'en' && styles.languageOptionTextActive]}>English</Text>
-                  </Pressable>
-                </View>
                 <Text style={styles.profileFieldLabel}>मोबाइल नंबर</Text>
                 <TextInput value={profile.phone} onChangeText={(value) => updateProfile('phone', value)} placeholder="+91 98765 43210" placeholderTextColor={COLORS.muted} keyboardType="number-pad" style={styles.profilePhoneInput} />
                 <Text style={styles.contactNote}>✓ गाँव गया · नंबर केवल काम पक्का होने पर साझा होगा</Text>
@@ -1110,45 +1268,34 @@ function splitSearch(value: string) {
   return { work, village };
 }
 
-function VoiceResult({ text, onWorkers, onJobs, onRetry }: { text: string; onWorkers: () => void; onJobs: () => void; onRetry: () => void }) {
-  return (
-    <View style={styles.voiceResult}>
-      <Text style={styles.voiceResultLabel}>आपने कहा</Text>
-      <Text style={styles.voiceResultText}>“{text}”</Text>
-      <Text style={styles.voiceResultQuestion}>अब क्या देखना है?</Text>
-      <View style={styles.voiceResultActions}>
-        <Pressable style={styles.voiceResultButton} onPress={onWorkers}><Text style={styles.voiceResultButtonText}>मज़दूर देखें</Text></Pressable>
-        <Pressable style={styles.voiceResultButton} onPress={onJobs}><Text style={styles.voiceResultButtonText}>काम देखें</Text></Pressable>
-      </View>
-      <Pressable onPress={onRetry} style={styles.retryVoice}><Text style={styles.retryVoiceText}>फिर से बोलें</Text></Pressable>
-    </View>
-  );
-}
-
 function ActionCard({ title, subtitle, icon, primary, onPress }: { title: string; subtitle: string; icon: string; primary?: boolean; onPress: () => void }) {
   return (
     <Pressable onPress={onPress} style={[styles.actionCard, primary && styles.actionCardPrimary]}>
-      <Text style={[styles.actionIcon, primary && styles.actionIconPrimary]}>{icon}</Text>
+      <View style={[styles.actionIconWrap, primary && styles.actionIconWrapPrimary]}><Text style={[styles.actionIcon, primary && styles.actionIconPrimary]}>{icon}</Text></View>
       <View style={{ flex: 1 }}><Text style={[styles.actionTitle, primary && styles.actionTitlePrimary]}>{title}</Text>
       <Text style={[styles.actionSub, primary && styles.actionSubPrimary]}>{subtitle}</Text></View>
+      <Text style={[styles.actionArrow, primary && styles.actionArrowPrimary]}>›</Text>
     </Pressable>
   );
 }
 
-function ListingCard({ item, own, requested, onChoose }: { item: Listing; own: boolean; requested: boolean; onChoose: () => void }) {
+function ListingCard({ item, own, requested, speaking, onChoose, onListen }: { item: Listing; own: boolean; requested: boolean; speaking: boolean; onChoose: () => void; onListen: () => void }) {
   const language = useContext(LanguageContext);
   const job = item.kind === 'REQUIREMENT';
   return (
     <View style={styles.listingCard}>
-      <View style={styles.workerAvatar}><Text style={styles.workerAvatarText}>{job ? '🌾' : '●'}</Text></View>
+      <ListingCardHeader item={item} />
       <View style={styles.workerCopy}>
-        <Text style={styles.listingName}>{job ? item.workDescription : item.ownerName}</Text>
-        <Text style={styles.cardMeta}>{item.village} · {distanceLabel(item.distanceKm, language)} · {shortDate(item.startDate, language)} {language === 'hi' ? 'से' : 'to'} {shortDate(item.endDate, language)}</Text>
-        <Text style={styles.listingWage}>{item.dailyWage > 0
-          ? (language === 'hi' ? `₹${item.dailyWage.toLocaleString('hi-IN')} प्रति व्यक्ति / दिन` : `₹${item.dailyWage.toLocaleString('en-IN')} per person / day`)
-          : (language === 'hi' ? 'मज़दूरी बात करके तय होगी' : 'Wage to be agreed in person')} · {item.peopleCount.toLocaleString(language === 'hi' ? 'hi-IN' : 'en-IN')} {job ? (language === 'hi' ? 'लोग चाहिए' : 'people needed') : (language === 'hi' ? 'मज़दूर उपलब्ध' : 'workers available')}</Text>
+        <Text style={styles.listingName}>{displayWorkDescription(item.workDescription)}</Text>
+        <Text style={styles.cardMeta}>{item.village} · {distanceLabel(item.distanceKm, language)} · {shortDate(item.startDate, language)} {language !== 'en' ? 'से' : 'to'} {shortDate(item.endDate, language)}</Text>
+        <Text style={styles.listingWage}>{listingWageText(item, language)} · {item.peopleCount.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} {job ? 'लोग चाहिए' : 'मज़दूर उपलब्ध'}</Text>
       </View>
-      <Pressable disabled={requested || own} style={[styles.chooseButton, (requested || own) && styles.requestSentButton]} onPress={onChoose}><Text style={styles.chooseText}>{own ? (language === 'hi' ? 'आपकी पोस्ट' : 'Your post') : requested ? (language === 'hi' ? 'भेजा ✓' : 'Sent ✓') : job ? (language === 'hi' ? 'काम पूछें →' : 'Ask about work →') : (language === 'hi' ? 'मज़दूर चुनें →' : 'Choose worker →')}</Text></Pressable>
+      <View style={styles.listingActions}>
+        <Pressable accessibilityRole="button" disabled={requested || own} style={[styles.chooseButton, styles.listingChooseButton, (requested || own) && styles.requestSentButton]} onPress={onChoose}><Text style={styles.chooseText}>{own ? (language !== 'en' ? 'आपकी पोस्ट' : 'Your post') : requested ? (language !== 'en' ? 'अनुरोध भेजा ✓' : 'Request sent ✓') : job ? (language !== 'en' ? 'काम पूछें' : 'Ask about work') : (language !== 'en' ? 'मज़दूर चुनें' : 'Choose worker')}</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={speaking ? (language === 'en' ? 'Stop reading post' : 'पोस्ट सुनना रोकें') : (language === 'en' ? 'Listen to post' : 'पोस्ट सुनें')} style={[styles.myPostListenButton, speaking && styles.myPostListenButtonActive]} onPress={onListen}>
+          <Text style={styles.myPostListenText}>{speaking ? '■' : '🔊'}</Text>
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -1180,6 +1327,7 @@ function ListingForm({ kind, value, onChange, manualEntry, onManualEntryChange, 
     value.village,
     value.startDate ? shortDate(value.startDate, language) : '',
     value.peopleCount ? `${value.peopleCount} लोग` : '',
+    value.dailyWage ? `${worker ? 'अपेक्षित' : 'अनुमानित'} मज़दूरी ₹${Number(value.dailyWage).toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} प्रति दिन` : '',
   ].filter(Boolean).join(' · ');
   return (
     <View style={styles.card}>
@@ -1207,10 +1355,10 @@ function ListingForm({ kind, value, onChange, manualEntry, onManualEntryChange, 
             const parsed = extractListingDetails(text, { ...value, workDescription: text }).startDate;
             if (parsed !== value.startDate) onChange('startDate', parsed);
             else if (/^\d{1,2}[/. -]\d{1,2}[/. -]\d{4}$/.test(text.trim())) onChange('startDate', '');
-          }} placeholder={language === 'hi' ? 'तारीख़: 04/01/2027 या कल' : 'Date: 04/01/2027 or tomorrow'} placeholderTextColor="#7b897d" style={styles.manualInput} />
+          }} placeholder={language !== 'en' ? 'तारीख़: 04/01/2027 या कल' : 'Date: 04/01/2027 or tomorrow'} placeholderTextColor="#7b897d" style={styles.manualInput} />
           <Text style={styles.inputLabel}>{worker ? 'कितने मज़दूर उपलब्ध हैं?' : 'कितने लोग चाहिए?'}</Text>
           <TextInput value={value.peopleCount} onChangeText={(text) => onChange('peopleCount', text)} placeholder="संख्या लिखें" placeholderTextColor="#7b897d" keyboardType="number-pad" style={styles.manualInput} />
-          <Text style={styles.manualHint}>{language === 'hi' ? 'तारीख़ ऐसे लिखें: दिन/महीना/साल, जैसे 04/01/2027। या “कल” लिखें।' : 'Enter day/month/year, for example 04/01/2027, or type “tomorrow”.'}</Text>
+          <Text style={styles.manualHint}>{language !== 'en' ? 'तारीख़ ऐसे लिखें: दिन/महीना/साल, जैसे 04/01/2027। या “कल” लिखें।' : 'Enter day/month/year, for example 04/01/2027, or type “tomorrow”.'}</Text>
         </View>
       ) : <>
       <View style={styles.conversationBox}>
@@ -1233,6 +1381,20 @@ function ListingForm({ kind, value, onChange, manualEntry, onManualEntryChange, 
       />
       </>}
       <Text style={styles.requirementHelp}>{worker ? 'काम, गाँव, कब से और कितने मज़दूर उपलब्ध हैं—बस इतना बताएं।' : 'क्या काम है, कहाँ करना है, कब करना है और कितने लोग चाहिए।'}</Text>
+      <View style={styles.wageField}>
+        <Text style={styles.inputLabel}>{worker
+          ? (language !== 'en' ? 'आपकी अपेक्षित मज़दूरी प्रति दिन कितनी है?' : 'What wage do you expect per day?')
+          : (language !== 'en' ? 'अनुमानित मज़दूरी प्रति मज़दूर / दिन कितनी है?' : 'What is the estimated wage per worker per day?')}</Text>
+        <TextInput
+          value={value.dailyWage}
+          onChangeText={(text) => onChange('dailyWage', text.replace(/\D/g, '').slice(0, 6))}
+          placeholder={language !== 'en' ? 'रुपये में रकम (वैकल्पिक)' : 'Amount in rupees (optional)'}
+          placeholderTextColor="#7b897d"
+          keyboardType="number-pad"
+          maxLength={6}
+          style={styles.manualInput}
+        />
+      </View>
       {summary ? <View style={styles.requirementSummary}><Text style={styles.requirementSummaryTitle}>समझी गई जानकारी</Text><Text style={styles.requirementSummaryText}>{summary}</Text></View> : null}
       {missing.length > 0 && value.workDescription.trim() ? <Text style={styles.requirementMissing}>अभी यह भी बताएं: {missing.join(', ')}</Text> : null}
       <View style={{ height: 14 }} />
@@ -1241,46 +1403,55 @@ function ListingForm({ kind, value, onChange, manualEntry, onManualEntryChange, 
   );
 }
 
-function BookingCard({ item, currentUserId, onAccept, onDecline, onCancel }: {
-  item: BookingRequest; currentUserId: string; onAccept: () => void; onDecline: () => void; onCancel: () => void;
+function BookingCard({ item, currentUserId, speaking, onListen, onAccept, onDecline, onCancel }: {
+  item: BookingRequest; currentUserId: string; speaking: boolean; onListen: () => void; onAccept: () => void; onDecline: () => void; onCancel: () => void;
 }) {
   const language = useContext(LanguageContext);
   const received = item.recipientId === currentUserId;
   const otherPhone = received ? item.applicantPhone : item.recipientPhone;
   const statusLabel = item.status === 'CONFIRMED'
-    ? (language === 'hi' ? 'काम पक्का' : 'Confirmed')
+    ? (language !== 'en' ? 'काम पक्का' : 'Confirmed')
     : item.status === 'CANCELLED'
-      ? (language === 'hi' ? 'रद्द' : 'Cancelled')
+      ? (language !== 'en' ? 'रद्द' : 'Cancelled')
       : item.status === 'DECLINED'
-        ? (language === 'hi' ? 'मना हुआ' : 'Declined')
-        : (language === 'hi' ? 'जवाब बाकी' : 'Awaiting reply');
+        ? (language !== 'en' ? 'मना हुआ' : 'Declined')
+        : (language !== 'en' ? 'जवाब बाकी' : 'Awaiting reply');
   const otherName = received ? item.applicantName : item.recipientName;
   const workDate = item.startDate === item.endDate
     ? shortDate(item.startDate, language)
-    : `${shortDate(item.startDate, language)} ${language === 'hi' ? 'से' : 'to'} ${shortDate(item.endDate, language)}`;
+    : `${shortDate(item.startDate, language)} ${language !== 'en' ? 'से' : 'to'} ${shortDate(item.endDate, language)}`;
   const wageLabel = item.dailyWage > 0
-    ? `₹${item.dailyWage.toLocaleString(language === 'hi' ? 'hi-IN' : 'en-IN')} ${language === 'hi' ? 'प्रति दिन' : 'per day'}`
-    : (language === 'hi' ? 'बात करके तय करें' : 'Agree in person');
+    ? `₹${item.dailyWage.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} ${language !== 'en' ? 'प्रति दिन' : 'per day'}`
+    : (language !== 'en' ? 'मज़दूरी बात करके तय होगी' : 'Wage to be agreed in person');
   return (
     <View style={[styles.bookingCard, item.status === 'CONFIRMED' ? styles.bookingCardConfirmed : item.status === 'PENDING' ? styles.bookingCardPending : styles.bookingCardClosed]}>
       <View style={styles.bookingHeader}>
-        <Text style={styles.bookingDirection}>{received ? (language === 'hi' ? 'आपको अनुरोध आया' : 'Request received') : (language === 'hi' ? 'आपने अनुरोध भेजा' : 'You sent a request')}</Text>
-        <View style={[styles.bookingStatus, item.status === 'CONFIRMED' ? styles.bookingStatusConfirmed : item.status === 'PENDING' ? styles.bookingStatusPending : styles.bookingStatusClosed]}>
-          <Text style={[styles.bookingStatusText, item.status === 'CONFIRMED' ? styles.bookingStatusConfirmedText : item.status === 'PENDING' ? styles.bookingStatusPendingText : styles.bookingStatusClosedText]}>{statusLabel}</Text>
+        <ProfilePhoto photoUrl={`/api/v1/profile-photos/${encodeURIComponent(item.recipientId)}`} displayName={item.recipientName} size={48} />
+        <View style={styles.bookingHeaderCopy}>
+          <Text style={styles.bookingDirection}>{received ? (language !== 'en' ? 'आपको अनुरोध आया' : 'Request received') : (language !== 'en' ? 'आपने अनुरोध भेजा' : 'You sent a request')}</Text>
+          <Text style={styles.myPostOwner}>{item.recipientName}</Text>
+        </View>
+        <View style={styles.bookingHeaderActions}>
+          <View style={[styles.bookingStatus, item.status === 'CONFIRMED' ? styles.bookingStatusConfirmed : item.status === 'PENDING' ? styles.bookingStatusPending : styles.bookingStatusClosed]}>
+            <Text style={[styles.bookingStatusText, item.status === 'CONFIRMED' ? styles.bookingStatusConfirmedText : item.status === 'PENDING' ? styles.bookingStatusPendingText : styles.bookingStatusClosedText]}>{statusLabel}</Text>
+          </View>
+          <Pressable accessibilityRole="button" accessibilityLabel={speaking ? (language === 'en' ? 'Stop reading request' : 'अनुरोध सुनना रोकें') : (language === 'en' ? 'Listen to request' : 'अनुरोध सुनें')} style={[styles.myPostListenButton, speaking && styles.myPostListenButtonActive]} onPress={onListen}>
+            <Text style={styles.myPostListenText}>{speaking ? '■' : '🔊'}</Text>
+          </Pressable>
         </View>
       </View>
       <View style={styles.bookingWorkBlock}>
-        <Text style={styles.bookingDetailLabel}>{language === 'hi' ? 'काम' : 'Work'}</Text>
-        <Text style={styles.bookingWork} numberOfLines={2} ellipsizeMode="tail">{item.workDescription}</Text>
+        <Text style={styles.bookingDetailLabel}>{language !== 'en' ? 'काम' : 'Work'}</Text>
+        <Text style={styles.bookingWork} numberOfLines={2} ellipsizeMode="tail">{displayWorkDescription(item.workDescription)}</Text>
       </View>
       <View style={styles.bookingDetailsGrid}>
-        <BookingDetail label={language === 'hi' ? 'गाँव' : 'Village'} value={item.village} />
-        <BookingDetail label={language === 'hi' ? 'तारीख़' : 'Date'} value={workDate} />
-        <BookingDetail label={language === 'hi' ? 'मज़दूर' : 'Workers'} value={item.peopleCount.toLocaleString(language === 'hi' ? 'hi-IN' : 'en-IN')} />
-        <BookingDetail label={language === 'hi' ? 'मज़दूरी' : 'Wage'} value={wageLabel} />
+        <BookingDetail label={language !== 'en' ? 'गाँव' : 'Village'} value={item.village} />
+        <BookingDetail label={language !== 'en' ? 'तारीख़' : 'Date'} value={workDate} />
+        <BookingDetail label={language !== 'en' ? 'मज़दूर' : 'Workers'} value={item.peopleCount.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} />
+        <BookingDetail label={language !== 'en' ? 'मज़दूरी' : 'Wage'} value={wageLabel} />
       </View>
       <View style={styles.bookingPersonBlock}>
-        <Text style={styles.bookingDetailLabel}>{received ? (language === 'hi' ? 'अनुरोध किससे आया' : 'Request from') : (language === 'hi' ? 'आपने किसे भेजा' : 'Sent to')}</Text>
+        <Text style={styles.bookingDetailLabel}>{received ? (language !== 'en' ? 'अनुरोध किससे आया' : 'Request from') : (language !== 'en' ? 'आपने किसे भेजा' : 'Sent to')}</Text>
         <Text style={styles.bookingPerson}>{otherName}</Text>
       </View>
       {item.status === 'PENDING' ? received ? (
@@ -1288,10 +1459,10 @@ function BookingCard({ item, currentUserId, onAccept, onDecline, onCancel }: {
           <Pressable style={styles.declineButton} onPress={onDecline}><Text style={styles.declineText}>मना करें</Text></Pressable>
           <Pressable style={[styles.chooseButton, styles.bookingAcceptButton]} onPress={onAccept}><Text style={styles.chooseText}>स्वीकार करें</Text></Pressable>
         </View>
-      ) : <Pressable style={styles.cancelLink} onPress={onCancel}><Text style={styles.cancelLinkText}>अनुरोध वापस लें</Text></Pressable>
+      ) : <Pressable accessibilityRole="button" style={styles.bookingCancelButton} onPress={onCancel}><Text style={styles.bookingCancelText}>पोस्ट कैंसल करें</Text></Pressable>
         : item.status === 'CONFIRMED' ? (
-          <><Text style={styles.bookingNext}>{language === 'hi' ? 'दोनों की पुष्टि हो गई। अब आप एक-दूसरे से बात कर सकते हैं।' : 'Both sides confirmed. You can contact each other now.'}</Text>{otherPhone ? <Pressable style={styles.callButton} onPress={() => { void Linking.openURL(`tel:${otherPhone}`).catch(() => showAlert('फोन नहीं खुला', 'नंबर को अपनी फ़ोन ऐप में लिखें।')); }}><Text style={styles.callButtonText}>☎　{language === 'hi' ? 'फोन करें' : 'Call'} · {otherPhone}</Text></Pressable> : <Text style={styles.contactNote}>{language === 'hi' ? 'दूसरे demo खाते में फोन नंबर नहीं है।' : 'The other demo account has no phone number.'}</Text>}<Pressable style={styles.cancelLink} onPress={onCancel}><Text style={styles.cancelLinkText}>काम रद्द करें</Text></Pressable></>
-        ) : <Text style={styles.bookingNext}>{item.cancellationReason || (item.status === 'CANCELLED' ? (language === 'hi' ? 'यह काम रद्द कर दिया गया।' : 'This work was cancelled.') : (language === 'hi' ? 'यह अनुरोध स्वीकार नहीं हुआ।' : 'This request was declined.'))}</Text>}
+          <><Text style={styles.bookingNext}>{language !== 'en' ? 'काम दोनों ने पक्का किया है। अब फ़ोन नंबर साझा हैं।' : 'Both people confirmed the work. Phone numbers are now shared.'}</Text>{otherPhone ? <Pressable style={styles.callButton} onPress={() => { void Linking.openURL(`tel:${otherPhone}`).catch(() => showAlert('फोन नहीं खुला', 'नंबर को अपनी फ़ोन ऐप में लिखें।')); }}><Text style={styles.callButtonText}>☎　{language !== 'en' ? 'फोन करें' : 'Call'} · {otherPhone}</Text></Pressable> : <Text style={styles.contactNote}>{language !== 'en' ? 'दूसरे demo खाते में फोन नंबर नहीं है।' : 'The other demo account has no phone number.'}</Text>}<Pressable accessibilityRole="button" style={styles.bookingCancelButton} onPress={onCancel}><Text style={styles.bookingCancelText}>काम रद्द करें</Text></Pressable></>
+        ) : <Text style={styles.bookingNext}>{item.cancellationReason || (item.status === 'CANCELLED' ? (language !== 'en' ? 'यह काम रद्द कर दिया गया।' : 'This work was cancelled.') : (language !== 'en' ? 'यह अनुरोध स्वीकार नहीं हुआ।' : 'This request was declined.'))}</Text>}
     </View>
   );
 }
@@ -1328,6 +1499,89 @@ function Pill({ text, green = false }: { text: string; green?: boolean }) {
   return <View style={[styles.pill, green && styles.pillGreen]}><Text style={[styles.pillText, green && styles.pillTextGreen]}>{text}</Text></View>;
 }
 
+function ProfilePhoto({ photoUrl, displayName, size = 50 }: { photoUrl: string | null; displayName: string; size?: number }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [photoUrl]);
+  if (photoUrl && !failed) {
+    return <NativeImage
+      accessibilityLabel={`${displayName} की प्रोफ़ाइल फ़ोटो`}
+      source={{ uri: resolveProfilePhotoUrl(photoUrl) }}
+      resizeMode="cover"
+      onError={() => setFailed(true)}
+      style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: COLORS.mint }}
+    />;
+  }
+  return <View accessibilityLabel={`${displayName} की डिफ़ॉल्ट प्रोफ़ाइल फ़ोटो`} style={[styles.profilePhotoFallback, { width: size, height: size, borderRadius: size / 2 }]}>
+    <View style={[styles.profilePhotoHead, { width: size * 0.27, height: size * 0.27, borderRadius: size * 0.14, top: size * 0.19 }]} />
+    <View style={[styles.profilePhotoBody, { width: size * 0.62, height: size * 0.34, borderTopLeftRadius: size * 0.32, borderTopRightRadius: size * 0.32, bottom: size * 0.08 }]} />
+  </View>;
+}
+
+function MyPostCard({ item, speaking, onListen, onMatches }: {
+  item: Listing; speaking: boolean; onListen: () => void; onMatches: () => void;
+}) {
+  const language = useContext(LanguageContext);
+  const requirement = item.kind === 'REQUIREMENT';
+  return (
+    <View style={styles.myPostCard}>
+      <ListingCardHeader item={item} />
+      <Text style={styles.myPostTitle}>{displayWorkDescription(item.workDescription)}</Text>
+      <Text style={styles.cardMeta}>{item.village} · {shortDate(item.startDate, language)} · {item.peopleCount.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')} {requirement ? 'लोग चाहिए' : 'मज़दूर उपलब्ध'}</Text>
+      <Text style={styles.listingWage}>{listingWageText(item, language)}</Text>
+      <View style={styles.myPostActions}>
+        <Pressable accessibilityRole="button" style={styles.myPostMatchButton} onPress={onMatches}>
+          <Text style={styles.myPostMatchText}>{requirement ? 'मिलते मज़दूर देखें' : 'मिलते काम देखें'} →</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={speaking ? (language === 'en' ? 'Stop reading post' : 'पोस्ट सुनना रोकें') : (language === 'en' ? 'Listen to post' : 'पोस्ट सुनें')} style={[styles.myPostListenButton, speaking && styles.myPostListenButtonActive]} onPress={onListen}>
+          <Text style={styles.myPostListenText}>{speaking ? '■' : '🔊'}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function ListingCardHeader({ item }: { item: Listing }) {
+  const requirement = item.kind === 'REQUIREMENT';
+  const status = item.status === 'ACTIVE' ? 'दिख रही है' : item.status === 'FILLED' ? 'लोग मिल गए' : item.status === 'EXPIRED' ? 'समय पूरा' : 'बंद';
+  return <View style={styles.myPostHeader}>
+    <ProfilePhoto photoUrl={item.ownerPhotoUrl} displayName={item.ownerName} size={48} />
+    <View style={styles.myPostHeaderCopy}>
+      <View style={styles.myPostTop}>
+        <Pill text={requirement ? 'कामगार चाहिए' : 'काम ढूँढ रहे हैं'} green />
+        <Pill text={status} green={item.status === 'ACTIVE'} />
+      </View>
+      <Text style={styles.myPostOwner}>{item.ownerName}</Text>
+    </View>
+  </View>;
+}
+
+function displayWorkDescription(value: string) {
+  return value.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function listingWageText(item: Listing, language: AppLanguage) {
+  return wageExpectationText(item.kind === 'REQUIREMENT' ? 'requirements' : 'availability', item.dailyWage, language);
+}
+
+function wageExpectationText(kind: 'requirements' | 'availability', dailyWage: number, language: AppLanguage) {
+  const isWorkPost = kind === 'requirements';
+  if (dailyWage <= 0) {
+    if (isWorkPost) return language !== 'en'
+      ? 'अनुमानित मज़दूरी: अभी तय नहीं है। अंतिम मज़दूरी बात करके तय करें।'
+      : 'Estimated wage: not set yet. Agree on the final wage together.';
+    return language !== 'en'
+      ? 'अपेक्षित मज़दूरी: अभी तय नहीं है।'
+      : 'Expected wage: not set yet.';
+  }
+  const amount = `₹${dailyWage.toLocaleString(language !== 'en' ? 'hi-IN' : 'en-IN')}`;
+  if (isWorkPost) return language !== 'en'
+    ? `अनुमानित मज़दूरी: ${amount} प्रति दिन। अंतिम मज़दूरी बात करके तय करें।`
+    : `Estimated wage: ${amount} per day. Agree on the final wage together.`;
+  return language !== 'en'
+    ? `अपेक्षित मज़दूरी: ${amount} प्रति दिन।`
+    : `Expected wage: ${amount} per day.`;
+}
+
 function PrimaryButton({ title, onPress, busy }: { title: string; onPress: () => void; busy?: boolean }) {
   return <Pressable disabled={busy} onPress={onPress} style={[styles.primaryButton, busy && styles.disabledButton]}><Text style={styles.primaryText}>{title}</Text></Pressable>;
 }
@@ -1349,31 +1603,31 @@ function Loading() {
 }
 
 const COLORS = {
-  green: '#176b4b', deep: '#12563d', ink: '#17251c', muted: '#68756b', line: '#e1e8e0',
-  paper: '#f5f7f3', mint: '#e9f3e8', white: '#ffffff', amber: '#fff4de',
+  green: '#126B52', deep: '#0A4D3D', ink: '#172B3A', muted: '#61717D', line: '#DEE6EA',
+  paper: '#F4F7F9', mint: '#E6F2ED', white: '#FFFFFF', amber: '#FFF3DB',
+  navy: '#173B57', saffron: '#E7A62B',
 };
 
 const styles = StyleSheet.create({
   app: { flex: 1, paddingTop: Platform.OS === 'android' ? 28 : 0, paddingBottom: Platform.OS === 'android' ? 18 : 0, backgroundColor: COLORS.paper },
-  topbar: { height: 62, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: COLORS.white, borderBottomWidth: 1, borderBottomColor: COLORS.line },
+  topbar: { height: 66, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: COLORS.white, borderBottomWidth: 1, borderBottomColor: COLORS.line, elevation: 2, shadowColor: COLORS.navy, shadowOpacity: 0.05, shadowRadius: 8, shadowOffset: { width: 0, height: 2 } },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  logo: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.green },
+  logo: { width: 38, height: 38, borderRadius: 13, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.navy, borderBottomWidth: 3, borderBottomColor: COLORS.saffron },
   logoText: { color: '#fff', fontSize: 21, fontWeight: '800' },
   brandName: { color: COLORS.ink, fontSize: 18, fontWeight: '800' },
   topActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  locationPill: { maxWidth: 148, minHeight: 36, paddingHorizontal: 5, alignItems: 'flex-end', justifyContent: 'center' },
-  locationPin: { color: COLORS.green, fontSize: 19, fontWeight: '700' },
+  languagePicker: { minHeight: 40, paddingHorizontal: 5, alignItems: 'flex-end', justifyContent: 'center' },
   locationText: { flexShrink: 1, color: COLORS.muted, fontSize: 11 },
   villageText: { flexShrink: 1, color: COLORS.ink, fontSize: 14, fontWeight: '800' },
   listenButton: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#f6f8f5' },
   listenIcon: { color: COLORS.green, fontSize: 19, fontWeight: '800' },
   main: { flex: 1 },
-  content: { paddingHorizontal: 15, paddingTop: 16, paddingBottom: 24 },
+  content: { paddingHorizontal: 16, paddingTop: 19, paddingBottom: 28 },
   backButton: { marginBottom: 6, alignSelf: 'flex-start', paddingVertical: 5 },
   backText: { color: COLORS.green, fontSize: 14, fontWeight: '700' },
   headingRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 14 },
   headingCopy: { flex: 1 },
-  pageTitle: { color: COLORS.ink, fontSize: 27, fontWeight: '800', lineHeight: 36 },
+  pageTitle: { color: COLORS.navy, fontSize: 28, fontWeight: '800', lineHeight: 37, letterSpacing: -0.4 },
   subheading: { marginTop: 3, color: COLORS.muted, fontSize: 14, lineHeight: 21 },
   welcomeCard: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: COLORS.white, borderWidth: 1, borderColor: COLORS.line, borderRadius: 17, padding: 14, marginBottom: 12 },
   welcomeCircle: { height: 46, width: 46, borderRadius: 16, backgroundColor: COLORS.mint, alignItems: 'center', justifyContent: 'center' },
@@ -1381,15 +1635,25 @@ const styles = StyleSheet.create({
   welcomeTitle: { color: COLORS.ink, fontSize: 15, fontWeight: '800' },
   welcomeSub: { marginTop: 2, color: COLORS.muted, fontSize: 11 },
   homeGrid: { gap: 12, marginVertical: 3 },
-  actionCard: { minHeight: 100, flexDirection: 'row', alignItems: 'center', gap: 15, borderWidth: 1, borderColor: '#d9e5d9', borderRadius: 24, paddingHorizontal: 18, paddingVertical: 16, backgroundColor: COLORS.white },
-  actionCardPrimary: { backgroundColor: COLORS.green, borderColor: COLORS.green },
-  actionIcon: { color: COLORS.green, fontSize: 24, fontWeight: '700', width: 34, textAlign: 'center' },
+  homeVoiceCard: { minHeight: 112, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 16, paddingHorizontal: 18, paddingVertical: 17, marginBottom: 14, borderRadius: 20, backgroundColor: COLORS.navy, elevation: 3, shadowColor: COLORS.navy, shadowOpacity: 0.13, shadowRadius: 10, shadowOffset: { width: 0, height: 4 } },
+  homeVoiceCopy: { flex: 1 },
+  homeVoiceEyebrow: { color: '#F3C66C', fontSize: 11, fontWeight: '800', letterSpacing: 0.8 },
+  homeVoiceTitle: { color: COLORS.white, fontSize: 23, fontWeight: '800', marginTop: 3 },
+  homeVoiceSub: { color: '#E1EAF0', fontSize: 13, lineHeight: 19, marginTop: 3 },
+  homeMic: { width: 58, height: 58, borderRadius: 20, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.green, borderWidth: 2, borderColor: '#FFFFFF55' },
+  homeMicText: { color: COLORS.white, fontSize: 25 },
+  actionCard: { minHeight: 106, flexDirection: 'row', alignItems: 'center', gap: 14, borderWidth: 1, borderColor: COLORS.line, borderRadius: 20, paddingHorizontal: 16, paddingVertical: 17, paddingRight: 48, backgroundColor: COLORS.white, elevation: 2, shadowColor: COLORS.navy, shadowOpacity: 0.06, shadowRadius: 9, shadowOffset: { width: 0, height: 3 } },
+  actionCardPrimary: { backgroundColor: COLORS.navy, borderColor: COLORS.navy },
+  actionIconWrap: { width: 52, height: 52, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.mint },
+  actionIconWrapPrimary: { backgroundColor: '#FFFFFF22' },
+  actionIcon: { color: COLORS.green, fontSize: 24, fontWeight: '700', textAlign: 'center' },
   actionIconPrimary: { color: '#fff' },
-  actionTitle: { color: COLORS.ink, fontSize: 19, fontWeight: '800' },
+  actionTitle: { color: COLORS.navy, fontSize: 19, fontWeight: '800' },
   actionTitlePrimary: { color: '#fff' },
   actionSub: { color: COLORS.muted, fontSize: 13, marginTop: 4 },
   actionSubPrimary: { color: '#e2f1e6' },
-  actionArrow: { position: 'absolute', right: 17, top: 41, fontSize: 20, color: COLORS.green, fontWeight: '800' },
+  actionArrow: { position: 'absolute', right: 17, top: 34, fontSize: 30, color: COLORS.green, fontWeight: '500' },
+  actionArrowPrimary: { color: '#FFFFFF' },
   voiceHome: { borderWidth: 1, borderColor: '#c7d9c7', borderRadius: 16, padding: 14, backgroundColor: COLORS.white, marginTop: 12 },
   voiceHomeTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   voiceHomeTitle: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
@@ -1399,11 +1663,11 @@ const styles = StyleSheet.create({
   homeSearchInput: { height: 45, marginTop: 10, paddingHorizontal: 13, borderRadius: 11, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#fff', color: COLORS.ink, fontSize: 13 },
   homeSearchButton: { height: 40, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.mint, marginTop: 8 },
   homeSearchButtonText: { color: COLORS.green, fontSize: 13, fontWeight: '800' },
-  infoStrip: { flexDirection: 'row', gap: 9, alignItems: 'flex-start', borderRadius: 15, padding: 13, backgroundColor: '#fff7e8', borderWidth: 1, borderColor: '#edd9aa', marginTop: 15 },
+  infoStrip: { flexDirection: 'row', gap: 9, alignItems: 'flex-start', borderRadius: 15, padding: 14, backgroundColor: COLORS.amber, borderWidth: 1, borderColor: '#EBCB82', marginTop: 17 },
   infoIcon: { color: '#806019', fontSize: 14, fontWeight: '900' },
   infoText: { flex: 1, color: '#6e5019', fontSize: 11, lineHeight: 17 },
   listTools: { position: 'relative', zIndex: 2, backgroundColor: COLORS.paper, paddingBottom: 10 },
-  searchBox: { height: 52, borderWidth: 1, borderColor: '#c7d9c7', backgroundColor: COLORS.white, borderRadius: 14, paddingLeft: 12, paddingRight: 5, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  searchBox: { height: 54, borderWidth: 1, borderColor: '#C5D5DB', backgroundColor: COLORS.white, borderRadius: 15, paddingLeft: 13, paddingRight: 6, flexDirection: 'row', alignItems: 'center', gap: 7, elevation: 1 },
   searchIcon: { color: COLORS.green, fontSize: 24, width: 25 },
   searchInput: { flex: 1, minWidth: 0, color: COLORS.ink, fontSize: 13 },
   searchMic: { width: 41, height: 41, borderRadius: 12, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center' },
@@ -1415,32 +1679,51 @@ const styles = StyleSheet.create({
   quickSub: { color: COLORS.muted, fontSize: 12, marginTop: 3 },
   quickArrow: { color: COLORS.green, fontSize: 22, fontWeight: '700' },
   list: { gap: 9 },
-  listingCard: { minHeight: 92, padding: 12, borderRadius: 20, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  myPostCard: { padding: 16, borderRadius: 16, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, gap: 8 },
-  myPostTop: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
-  myPostTitle: { color: COLORS.ink, fontSize: 19, lineHeight: 27, fontWeight: '800' },
-  myPostMeta: { color: COLORS.muted, fontSize: 15, lineHeight: 22 },
-  myPostNote: { color: COLORS.muted, fontSize: 14, lineHeight: 21 },
-  myPostMatchButton: { minHeight: 52, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14, borderRadius: 13, backgroundColor: COLORS.green, marginTop: 4 },
-  myPostMatchText: { color: COLORS.white, fontSize: 16, fontWeight: '800' },
-  workerAvatar: { width: 48, height: 48, borderRadius: 24, backgroundColor: '#d5e9d5', alignItems: 'center', justifyContent: 'center' },
+  postGroups: { gap: 17 },
+  postGroup: { gap: 9 },
+  postGroupHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2 },
+  postGroupTitle: { color: COLORS.navy, fontSize: 18, lineHeight: 25, fontWeight: '800' },
+  postGroupEmpty: { color: COLORS.muted, fontSize: 13, lineHeight: 19, padding: 14, borderRadius: 14, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white },
+  listingCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, gap: 10, elevation: 3, shadowColor: COLORS.navy, shadowOpacity: 0.08, shadowRadius: 9, shadowOffset: { width: 0, height: 3 } },
+  listingMain: { flexDirection: 'row', alignItems: 'flex-start', gap: 13 },
+  listingActions: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  listingChooseButton: { flex: 1 },
+  myPostCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, gap: 9, elevation: 3, shadowColor: COLORS.navy, shadowOpacity: 0.08, shadowRadius: 9, shadowOffset: { width: 0, height: 3 } },
+  myPostHeader: { flexDirection: 'row', alignItems: 'center', gap: 11 },
+  myPostHeaderCopy: { flex: 1, minWidth: 0, gap: 5 },
+  myPostTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  myPostOwner: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
+  myPostTitle: { width: '100%', color: COLORS.ink, fontSize: 18, lineHeight: 24, fontWeight: '800' },
+  myPostMeta: { color: COLORS.muted, fontSize: 13, lineHeight: 19 },
+  myPostActions: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 3 },
+  myPostListenButton: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 13, borderWidth: 1, borderColor: '#C9D7E0', backgroundColor: '#F3F7FA' },
+  myPostListenButtonActive: { borderColor: '#D4A8A3', backgroundColor: '#FFF4F2' },
+  myPostListenText: { color: COLORS.navy, fontSize: 18, fontWeight: '800' },
+  myPostMatchButton: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, borderRadius: 13, backgroundColor: COLORS.navy },
+  myPostMatchText: { color: COLORS.white, fontSize: 15, fontWeight: '800', textAlign: 'center' },
+  profilePhotoFallback: { alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.mint, borderWidth: 1, borderColor: '#D3E6DE', overflow: 'hidden' },
+  profilePhotoHead: { position: 'absolute', backgroundColor: '#84949B' },
+  profilePhotoBody: { position: 'absolute', backgroundColor: '#84949B' },
+  workerAvatar: { width: 50, height: 50, borderRadius: 16, backgroundColor: '#E7F2EE', alignItems: 'center', justifyContent: 'center' },
   workerAvatarText: { color: '#27613f', fontSize: 20, fontWeight: '800' },
-  workerCopy: { flex: 1, minWidth: 0 },
+  workerCopy: { flex: 1, width: '100%', minWidth: 0 },
   cardTopLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
   pill: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 20, backgroundColor: COLORS.mint },
   pillGreen: { backgroundColor: '#d9efdb' },
   pillText: { color: COLORS.green, fontSize: 10, fontWeight: '800' },
   pillTextGreen: { color: COLORS.deep },
   distance: { color: COLORS.muted, fontSize: 10, fontWeight: '600' },
-  listingName: { color: COLORS.ink, fontSize: 18, fontWeight: '800' },
-  cardMeta: { color: COLORS.muted, fontSize: 13, marginTop: 5, lineHeight: 19 },
+  listingName: { width: '100%', color: COLORS.navy, fontSize: 18, fontWeight: '800', lineHeight: 24 },
+  listingOwner: { color: COLORS.muted, fontSize: 12, fontWeight: '700', marginTop: 2 },
+  cardMeta: { color: COLORS.muted, fontSize: 13, marginTop: 6, lineHeight: 19 },
   listingBottom: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 11 },
   listingDates: { color: COLORS.muted, fontSize: 10 },
-  listingWage: { color: COLORS.ink, fontSize: 14, fontWeight: '800', marginTop: 5, lineHeight: 20 },
+  listingWage: { color: COLORS.ink, fontSize: 14, fontWeight: '800', marginTop: 7, lineHeight: 19, paddingHorizontal: 10, paddingVertical: 7, borderRadius: 11, backgroundColor: '#F3F7F9', overflow: 'hidden' },
+  listingPeople: { alignSelf: 'flex-start', color: COLORS.deep, fontSize: 12, fontWeight: '800', marginTop: 6, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 9, backgroundColor: COLORS.mint },
   wageSmall: { color: COLORS.muted, fontSize: 10, fontWeight: '500' },
-  chooseButton: { minWidth: 98, minHeight: 46, paddingHorizontal: 10, borderRadius: 12, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center' },
-  requestSentButton: { backgroundColor: '#7a9382' },
-  chooseText: { color: '#fff', fontSize: 13, fontWeight: '800' },
+  chooseButton: { alignSelf: 'stretch', minHeight: 48, paddingHorizontal: 12, borderRadius: 12, backgroundColor: COLORS.navy, alignItems: 'center', justifyContent: 'center' },
+  requestSentButton: { backgroundColor: '#647B8C' },
+  chooseText: { color: '#fff', fontSize: 15, fontWeight: '800' },
   moreButton: { height: 44, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#cbdacb', borderRadius: 12, backgroundColor: COLORS.white, marginTop: 10 },
   moreButtonText: { color: COLORS.green, fontWeight: '800' },
   card: { padding: 15, borderRadius: 16, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, marginBottom: 10 },
@@ -1456,7 +1739,7 @@ const styles = StyleSheet.create({
   peopleCount: { minWidth: 20, textAlign: 'center', color: COLORS.ink, fontSize: 16, fontWeight: '800' },
   notice: { backgroundColor: COLORS.amber, borderRadius: 11, padding: 10, marginVertical: 14 },
   noticeText: { color: '#6e5019', fontSize: 11, lineHeight: 17 },
-  primaryButton: { minHeight: 46, paddingHorizontal: 15, borderRadius: 12, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center' },
+  primaryButton: { minHeight: 46, paddingHorizontal: 15, borderRadius: 12, backgroundColor: COLORS.navy, alignItems: 'center', justifyContent: 'center' },
   disabledButton: { opacity: 0.7 },
   primaryText: { color: '#fff', fontSize: 13, fontWeight: '800', textAlign: 'center' },
   voicePrompt: { alignItems: 'center', justifyContent: 'center', gap: 10, minHeight: 175, padding: 16, borderWidth: 1, borderColor: '#bdd7bd', borderRadius: 18, backgroundColor: '#e2f1e2' },
@@ -1465,23 +1748,24 @@ const styles = StyleSheet.create({
   requirementIntro: { marginBottom: 12 },
   entryModePicker: { flexDirection: 'row', gap: 8, padding: 5, borderRadius: 14, backgroundColor: '#e8f1e8', marginBottom: 14 },
   entryModeOption: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 11, paddingHorizontal: 8 },
-  entryModeActive: { backgroundColor: COLORS.green },
+  entryModeActive: { backgroundColor: COLORS.navy },
   entryModeText: { color: COLORS.green, fontSize: 16, fontWeight: '800' },
   entryModeTextActive: { color: COLORS.white },
   manualFields: { gap: 9 },
+  wageField: { marginTop: 12, gap: 6 },
   manualInput: { minHeight: 54, borderRadius: 12, borderWidth: 2, borderColor: '#b8d0b8', paddingHorizontal: 14, color: COLORS.ink, backgroundColor: '#fff', fontSize: 18 },
   manualWorkInput: { minHeight: 88, borderRadius: 12, borderWidth: 2, borderColor: '#b8d0b8', paddingHorizontal: 14, paddingTop: 12, color: COLORS.ink, backgroundColor: '#fff', fontSize: 18, textAlignVertical: 'top' },
   manualHint: { color: COLORS.muted, fontSize: 14, lineHeight: 21, marginTop: 2 },
   conversationBox: { padding: 17, borderRadius: 17, backgroundColor: '#e2f1e2', borderWidth: 2, borderColor: '#a9c9a9', marginBottom: 14 },
   conversationLabel: { color: COLORS.green, fontSize: 16, fontWeight: '800' },
   conversationText: { color: COLORS.ink, fontSize: 21, fontWeight: '800', lineHeight: 30, marginTop: 8 },
-  conversationButton: { minHeight: 60, borderRadius: 14, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center', marginTop: 14, paddingHorizontal: 15 },
+  conversationButton: { minHeight: 60, borderRadius: 14, backgroundColor: COLORS.navy, alignItems: 'center', justifyContent: 'center', marginTop: 14, paddingHorizontal: 15 },
   conversationButtonText: { color: COLORS.white, fontSize: 18, fontWeight: '800' },
   confirmationCard: { padding: 18, borderRadius: 18, borderWidth: 2, borderColor: '#a9c9a9', backgroundColor: '#fff', marginBottom: 18 },
   confirmationTitle: { color: COLORS.ink, fontSize: 22, lineHeight: 30, fontWeight: '900' },
   confirmationSummary: { color: COLORS.ink, fontSize: 18, lineHeight: 27, fontWeight: '600', marginTop: 10 },
   confirmationHint: { color: COLORS.green, fontSize: 16, lineHeight: 23, fontWeight: '800', marginTop: 12 },
-  confirmationYes: { minHeight: 58, borderRadius: 14, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, marginTop: 12 },
+  confirmationYes: { minHeight: 58, borderRadius: 14, backgroundColor: COLORS.navy, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, marginTop: 12 },
   confirmationYesText: { color: COLORS.white, fontSize: 18, fontWeight: '900' },
   confirmationEdit: { minHeight: 54, borderRadius: 14, borderWidth: 1, borderColor: '#a9c9a9', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, marginTop: 10 },
   confirmationEditText: { color: COLORS.green, fontSize: 16, fontWeight: '800' },
@@ -1508,12 +1792,12 @@ const styles = StyleSheet.create({
   dateChoiceActive: { backgroundColor: COLORS.mint, borderColor: COLORS.green },
   dateChoiceText: { color: COLORS.muted, fontSize: 11, fontWeight: '700' },
   dateChoiceTextActive: { color: COLORS.green },
-  segment: { flexDirection: 'row', gap: 5, padding: 5, borderRadius: 14, backgroundColor: '#e6efe5', marginBottom: 12 },
+  segment: { flexDirection: 'row', gap: 5, padding: 5, borderRadius: 14, backgroundColor: '#EAF0F3', marginBottom: 12 },
   segmentButton: { flex: 1, minHeight: 43, alignItems: 'center', justifyContent: 'center', borderRadius: 10, paddingHorizontal: 3 },
-  segmentButtonActive: { backgroundColor: COLORS.green, elevation: 2 },
-  segmentText: { color: '#46564a', fontSize: 12, fontWeight: '700' },
+  segmentButtonActive: { backgroundColor: COLORS.navy, elevation: 2 },
+  segmentText: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
   segmentTextActive: { color: COLORS.white, fontWeight: '800' },
-  bookingCard: { padding: 12, borderRadius: 15, borderWidth: 1, borderLeftWidth: 5, borderColor: COLORS.line, backgroundColor: COLORS.white, marginBottom: 10, gap: 6, elevation: 2, shadowColor: '#162a1d', shadowOpacity: 0.08, shadowRadius: 5, shadowOffset: { width: 0, height: 2 } },
+  bookingCard: { padding: 16, borderRadius: 18, borderWidth: 1, borderLeftWidth: 4, borderColor: COLORS.line, backgroundColor: COLORS.white, marginBottom: 10, gap: 9, elevation: 3, shadowColor: COLORS.navy, shadowOpacity: 0.08, shadowRadius: 9, shadowOffset: { width: 0, height: 3 } },
   bookingCardPending: { borderLeftColor: '#d28a17' },
   bookingCardConfirmed: { borderLeftColor: COLORS.green },
   bookingCardClosed: { borderLeftColor: '#a74638' },
@@ -1521,9 +1805,11 @@ const styles = StyleSheet.create({
   bookingTotal: { color: COLORS.muted, fontSize: 14, fontWeight: '700' },
   bookingRefresh: { minHeight: 40, paddingHorizontal: 12, borderRadius: 11, borderWidth: 1, borderColor: '#cbdacb', backgroundColor: COLORS.white, alignItems: 'center', justifyContent: 'center' },
   bookingRefreshText: { color: COLORS.green, fontSize: 14, fontWeight: '800' },
-  bookingHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  bookingDirection: { flex: 1, color: COLORS.green, fontSize: 11, fontWeight: '800' },
-  bookingStatus: { borderRadius: 16, paddingHorizontal: 8, paddingVertical: 3, backgroundColor: '#edf0ed' },
+  bookingHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  bookingHeaderCopy: { flex: 1, minWidth: 0, gap: 3 },
+  bookingHeaderActions: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  bookingDirection: { flex: 1, color: COLORS.navy, fontSize: 12, fontWeight: '800' },
+  bookingStatus: { borderRadius: 16, paddingHorizontal: 10, paddingVertical: 5, backgroundColor: '#edf0ed' },
   bookingStatusConfirmed: { backgroundColor: '#dceedd' },
   bookingStatusPending: { backgroundColor: '#fff0cf' },
   bookingStatusClosed: { backgroundColor: '#f8e7e4' },
@@ -1531,27 +1817,32 @@ const styles = StyleSheet.create({
   bookingStatusConfirmedText: { color: COLORS.green },
   bookingStatusPendingText: { color: '#85510b' },
   bookingStatusClosedText: { color: '#8e3327' },
-  bookingWorkBlock: { gap: 3 },
-  bookingDetailLabel: { color: '#526357', fontSize: 11, lineHeight: 15, fontWeight: '800' },
-  bookingWork: { color: COLORS.ink, fontSize: 15, lineHeight: 20, fontWeight: '800' },
+  bookingWorkBlock: { gap: 4, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 13, backgroundColor: '#F3F7F9' },
+  bookingDetailLabel: { color: COLORS.muted, fontSize: 11, lineHeight: 15, fontWeight: '700' },
+  bookingWork: { width: '100%', color: COLORS.ink, fontSize: 18, lineHeight: 24, fontWeight: '800' },
   bookingDetailsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 2 },
   bookingDetailTile: { width: '48%', minHeight: 52, justifyContent: 'center', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 10, backgroundColor: '#f0f6ef' },
   bookingDetailValue: { color: COLORS.ink, fontSize: 13, lineHeight: 18, fontWeight: '800', marginTop: 2 },
-  bookingPersonBlock: { borderTopWidth: 1, borderTopColor: COLORS.line, paddingTop: 7, gap: 2 },
+  bookingPersonBlock: { borderTopWidth: 1, borderTopColor: COLORS.line, paddingTop: 10, gap: 3 },
   bookingMeta: { color: COLORS.muted, fontSize: 11, lineHeight: 15 },
   bookingFacts: { color: COLORS.ink, fontSize: 13, lineHeight: 18, fontWeight: '800' },
-  bookingPerson: { color: COLORS.ink, fontSize: 12, fontWeight: '800' },
-  bookingNext: { color: COLORS.muted, fontSize: 11, lineHeight: 15 },
+  bookingPerson: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
+  bookingNext: { color: COLORS.muted, fontSize: 12, lineHeight: 18 },
   bookingOther: { color: COLORS.ink, fontSize: 13, fontWeight: '700', marginTop: 10, lineHeight: 19 },
   contactNote: { color: COLORS.green, fontSize: 12, lineHeight: 18, marginTop: 10 },
-  bookingActions: { flexDirection: 'row', gap: 8, marginTop: 12 },
+  bookingActions: { flexDirection: 'row', gap: 9, marginTop: 4 },
   bookingAcceptButton: { flex: 1 },
   declineButton: { height: 43, flex: 1, borderWidth: 1, borderColor: '#bdc9bd', borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: '#f8faf7' },
   declineText: { color: '#37483b', fontSize: 13, fontWeight: '800' },
-  cancelLink: { alignSelf: 'flex-start', paddingVertical: 7 },
-  cancelLinkText: { color: '#8e3327', fontSize: 11, fontWeight: '700' },
+  bookingCancelButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1, borderColor: '#E3C2BE', backgroundColor: '#FFF7F5', marginTop: 3 },
+  bookingCancelText: { color: '#9A3D32', fontSize: 13, fontWeight: '800' },
   profileHeader: { flexDirection: 'row', alignItems: 'center', gap: 11, marginBottom: 8 },
   profileIdentityCard: { minHeight: 102, flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: 20, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, marginBottom: 12 },
+  profilePhotoActions: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 8 },
+  photoActionButton: { minHeight: 34, paddingHorizontal: 10, borderRadius: 10, backgroundColor: '#EAF0F3', alignItems: 'center', justifyContent: 'center' },
+  photoActionText: { color: COLORS.navy, fontSize: 11, fontWeight: '800' },
+  photoRemoveButton: { minHeight: 34, paddingHorizontal: 8, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  photoRemoveText: { color: COLORS.muted, fontSize: 11, fontWeight: '700' },
   profileDetailsCard: { padding: 16, borderRadius: 20, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, marginBottom: 12 },
   loginCard: { padding: 20, borderRadius: 20, borderWidth: 1, borderColor: COLORS.line, backgroundColor: COLORS.white, gap: 11 },
   loginIntro: { color: COLORS.muted, fontSize: 15, lineHeight: 22, marginBottom: 4 },
@@ -1561,11 +1852,6 @@ const styles = StyleSheet.create({
   loginDemoAccountsText: { color: COLORS.green, fontSize: 14, fontWeight: '800' },
   logoutButton: { alignSelf: 'flex-start', marginTop: 12, paddingVertical: 10, paddingHorizontal: 13, borderRadius: 11, borderWidth: 1, borderColor: '#d8c3bf', backgroundColor: '#fff8f6' },
   logoutButtonText: { color: '#8e3327', fontSize: 14, fontWeight: '800' },
-  languageOptions: { flexDirection: 'row', gap: 10, marginTop: 8, marginBottom: 16 },
-  languageOption: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: COLORS.line, backgroundColor: '#fff' },
-  languageOptionActive: { backgroundColor: COLORS.green, borderColor: COLORS.green },
-  languageOptionText: { color: COLORS.green, fontSize: 16, fontWeight: '800' },
-  languageOptionTextActive: { color: COLORS.white },
   profileFieldLabel: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
   profilePhoneInput: { color: COLORS.ink, fontSize: 17, paddingHorizontal: 0, paddingVertical: 7 },
   avatar: { width: 56, height: 56, borderRadius: 28, alignItems: 'center', justifyContent: 'center', backgroundColor: '#dceedd' },
@@ -1582,9 +1868,9 @@ const styles = StyleSheet.create({
   secondaryAction: { height: 42, marginTop: 13, borderRadius: 11, alignItems: 'center', justifyContent: 'center', backgroundColor: COLORS.mint },
   locationAction: { alignSelf: 'flex-start', minHeight: 42, paddingHorizontal: 14, borderRadius: 13, borderWidth: 1, borderColor: '#cbdacb', alignItems: 'center', justifyContent: 'center', marginBottom: 13, backgroundColor: COLORS.white },
   secondaryActionText: { color: COLORS.green, fontSize: 12, fontWeight: '800' },
-  bottomTabs: { height: 68, flexDirection: 'row', gap: 4, paddingHorizontal: 12, paddingTop: 5, paddingBottom: 6, borderTopWidth: 1, borderTopColor: COLORS.line, backgroundColor: COLORS.white },
-  tabButton: { flex: 1, borderRadius: 11, alignItems: 'center', justifyContent: 'center', gap: 1 },
-  tabButtonActive: { backgroundColor: COLORS.mint },
+  bottomTabs: { height: 72, flexDirection: 'row', gap: 4, paddingHorizontal: 12, paddingTop: 7, paddingBottom: 8, borderTopWidth: 1, borderTopColor: COLORS.line, backgroundColor: COLORS.white, elevation: 8, shadowColor: COLORS.navy, shadowOpacity: 0.07, shadowRadius: 8, shadowOffset: { width: 0, height: -3 } },
+  tabButton: { flex: 1, borderRadius: 13, alignItems: 'center', justifyContent: 'center', gap: 1 },
+  tabButtonActive: { backgroundColor: COLORS.mint, borderBottomWidth: 2, borderBottomColor: COLORS.saffron },
   tabIcon: { color: COLORS.muted, fontSize: 20, lineHeight: 22, fontWeight: '700' },
   tabText: { color: COLORS.muted, fontSize: 12, fontWeight: '600' },
   tabTextActive: { color: COLORS.green, fontWeight: '800' },
@@ -1601,6 +1887,8 @@ const styles = StyleSheet.create({
   voiceResultLabel: { color: COLORS.green, fontSize: 13, fontWeight: '800' },
   voiceResultText: { color: COLORS.ink, fontSize: 16, lineHeight: 24, marginTop: 6 },
   voiceResultQuestion: { color: COLORS.muted, fontSize: 13, marginTop: 12, marginBottom: 8 },
+  voiceRetryButton: { minHeight: 48, borderRadius: 12, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, marginTop: 10 },
+  voiceRetryButtonText: { color: COLORS.white, fontSize: 15, fontWeight: '800' },
   voiceResultActions: { flexDirection: 'row', gap: 8 },
   voiceResultButton: { flex: 1, minHeight: 46, borderRadius: 12, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
   voiceResultButtonText: { color: COLORS.white, fontSize: 13, fontWeight: '800' },

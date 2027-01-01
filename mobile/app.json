@@ -13,6 +13,10 @@
         { "locationWhenInUsePermission": "पास के काम और मज़दूर दिखाने के लिए आपकी लोकेशन चाहिए।" }
       ],
       [
+        "expo-image-picker",
+        { "photosPermission": "पोस्ट के साथ दिखाने के लिए अपनी प्रोफ़ाइल फ़ोटो चुनें।" }
+      ],
+      [
         "expo-speech-recognition",
         {
           "microphonePermission": "काम की जानकारी बोलकर भरने के लिए माइक्रोफ़ोन चाहिए।",

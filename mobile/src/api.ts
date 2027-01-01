@@ -13,6 +13,7 @@ export type Listing = {
   id: string;
   ownerId: string;
   ownerName: string;
+  ownerPhotoUrl: string | null;
   kind: ListingKind;
   workDescription: string;
   village: string;
@@ -119,6 +120,30 @@ export function discover(kind: 'jobs' | 'workers', location: LocationPoint | nul
 
 export function createListing(kind: 'availability' | 'requirements', payload: ListingPayload) {
   return request<Listing>(`/listings/${kind}`, { method: 'POST', body: JSON.stringify(payload) });
+}
+
+export async function uploadProfilePhoto(ownerId: string, uri: string) {
+  const body = new FormData();
+  body.append('photo', { uri, name: 'profile-photo.jpg', type: 'image/jpeg' } as unknown as Blob);
+  const response = await fetch(`${API_BASE_URL}/profile-photos/${encodeURIComponent(ownerId)}`, {
+    method: 'PUT',
+    body,
+  });
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null);
+    throw new ApiError(problem?.detail ?? 'फोटो अपलोड नहीं हुई। कृपया फिर कोशिश करें।', response.status);
+  }
+  return response.json() as Promise<{ photoUrl: string }>;
+}
+
+export async function deleteProfilePhoto(ownerId: string) {
+  const response = await fetch(`${API_BASE_URL}/profile-photos/${encodeURIComponent(ownerId)}`, { method: 'DELETE' });
+  if (!response.ok) throw new ApiError('फोटो हटाई नहीं जा सकी। कृपया फिर कोशिश करें।', response.status);
+}
+
+export function resolveProfilePhotoUrl(photoUrl: string) {
+  if (/^https?:\/\//i.test(photoUrl)) return photoUrl;
+  return `${API_BASE_URL.replace(/\/api\/v1$/, '')}${photoUrl.startsWith('/') ? photoUrl : `/${photoUrl}`}`;
 }
 
 export function getMyListings(ownerId: string) {

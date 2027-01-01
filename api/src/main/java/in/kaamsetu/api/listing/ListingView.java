@@ -7,6 +7,7 @@ public record ListingView(
         String id,
         String ownerId,
         String ownerName,
+        String ownerPhotoUrl,
         ListingKind kind,
         String workDescription,
         String village,
@@ -20,8 +21,8 @@ public record ListingView(
         Instant createdAt,
         Double distanceKm
 ) {
-    public static ListingView from(WorkListing listing, Double distanceKm) {
-        return new ListingView(listing.getId(), listing.getOwnerId(), listing.getOwnerName(),
+    public static ListingView from(WorkListing listing, Double distanceKm, String ownerPhotoUrl) {
+        return new ListingView(listing.getId(), listing.getOwnerId(), listing.getOwnerName(), ownerPhotoUrl,
                 listing.getKind(), listing.getWorkDescription(), listing.getVillage(),
                 listing.getLatitude(), listing.getLongitude(), listing.getStartDate(),
                 listing.getEndDate(), listing.getPeopleCount(), listing.getDailyWage(),

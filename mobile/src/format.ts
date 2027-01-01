@@ -1,7 +1,9 @@
-export function shortDate(value: string, language: 'hi' | 'en' = 'hi') {
+import type { AppLanguage } from './i18n';
+
+export function shortDate(value: string, language: AppLanguage = 'hi') {
   const date = new Date(`${value}T12:00:00`);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat(language === 'hi' ? 'hi-IN' : 'en-IN', { day: 'numeric', month: 'short' }).format(date);
+  return new Intl.DateTimeFormat(language === 'en' ? 'en-IN' : 'hi-IN', { day: 'numeric', month: 'long' }).format(date);
 }
 
 export function dateAfter(days: number) {
@@ -11,7 +13,7 @@ export function dateAfter(days: number) {
   return localDate.toISOString().slice(0, 10);
 }
 
-export function distanceLabel(value: number | null, language: 'hi' | 'en' = 'hi') {
-  if (value === null) return language === 'hi' ? 'दूरी उपलब्ध नहीं' : 'Distance unavailable';
-  return `${value.toLocaleString(language === 'hi' ? 'hi-IN' : 'en-IN', { maximumFractionDigits: 1 })} ${language === 'hi' ? 'किमी' : 'km'}`;
+export function distanceLabel(value: number | null, language: AppLanguage = 'hi') {
+  if (value === null) return language !== 'en' ? 'दूरी उपलब्ध नहीं' : 'Distance unavailable';
+  return `${value.toLocaleString(language === 'en' ? 'en-IN' : 'hi-IN', { maximumFractionDigits: 1 })} ${language !== 'en' ? 'किमी' : 'km'}`;
 }
